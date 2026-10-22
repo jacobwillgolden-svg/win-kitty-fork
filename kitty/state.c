@@ -90,6 +90,17 @@ pt_to_px_for_os_window(double pt, const OSWindow *w) {
     return ((long)round((pt * (dpi / 72.0))));
 }
 
+#ifdef _WIN32
+// Height of the win32 custom title bar strip, 0 when decorations are hidden.
+// 30pt is KITTY_TITLEBAR_LOGICAL_PX, 40px at 96 dpi, in glfw/win32_window.c.
+unsigned
+os_window_title_strip_height(const OSWindow *w) {
+    if (OPT(hide_window_decorations) & 1) return 0;
+    const long px = pt_to_px_for_os_window(30.0, w);
+    return px > 0 ? (unsigned)px : 0;
+}
+#endif
+
 static long
 pt_to_px(double pt, id_type os_window_id) {
     const double dpi = dpi_for_os_window_id(os_window_id);
@@ -327,6 +338,7 @@ add_os_window(void) {
     ans->id = ++global_state.os_window_id_counter;
     ans->tab_bar_render_data.vao_idx = create_cell_vao();
     ans->background_opacity.alpha = platform_bg_alpha(OPT(background_opacity));
+    ans->background_opacity.requested = OPT(background_opacity);
     ans->created_at = monotonic();
     END_WITH_OS_WINDOW_REFS
     return ans;
@@ -586,6 +598,9 @@ destroy_os_window_item(OSWindow *w) {
         remove_tab_inner(w, tab->id);
     }
     Py_CLEAR(w->window_title); Py_CLEAR(w->tab_bar_render_data.screen);
+#ifdef _WIN32
+    free_title_strip(w);
+#endif
     remove_vao(w->tab_bar_render_data.vao_idx);
     free(w->tabs); w->tabs = NULL;
     free_bgimage(&w->background_image.override, true);
@@ -730,8 +745,8 @@ pyset_borders_rects(PyObject *self UNUSED, PyObject *args) {
 #ifdef _WIN32
         // Fill the custom-frame title-bar strip with the window background at the
         // same opacity as the cells, so the title bar matches the body exactly.
-        if (!(OPT(hide_window_decorations) & 1)) {
-            long strip = pt_to_px_for_os_window(30.0, osw);  // ~40px title bar
+        {
+            const long strip = os_window_title_strip_height(osw);
             if (strip > 0) {
                 BorderRect *r = br->rect_buf + br->num_border_rects;
                 r->px.left = 0; r->px.top = 0; r->px.right = osw->viewport_width; r->px.bottom = strip;
@@ -827,9 +842,9 @@ os_window_regions(const OSWindow *os_window, Region *central, Region *tab_bar) {
 #ifdef _WIN32
     // Reserve a title-bar strip at the very top for the win32 custom frame. The
     // strip shows the acrylic window background and hosts the caption buttons;
-    // the terminal (and a top tab bar) sit below it. ~36 logical px = 27pt.
-    if (!(OPT(hide_window_decorations) & 1)) {
-        long strip = pt_to_px_for_os_window(30.0, os_window);  // ~40px title bar
+    // the terminal (and a top tab bar) sit below it. 40 logical px = 30pt.
+    long strip = os_window_title_strip_height(os_window);
+    if (strip > 0) {
         if (strip > (long)os_window->viewport_height) strip = os_window->viewport_height;
         if (tab_bar->bottom > tab_bar->top && OPT(tab_bar_edge) == TOP_EDGE) {
             tab_bar->top += strip; tab_bar->bottom += strip;
@@ -1222,6 +1237,7 @@ PYWRAP1(change_background_opacity) {
     PA("Kf", &os_window_id, &opacity);
     WITH_OS_WINDOW(os_window_id)
         os_window->background_opacity.alpha = platform_bg_alpha(opacity);
+        os_window->background_opacity.requested = opacity;
         if (!os_window->redraw_count) os_window->redraw_count++;
         set_os_window_chrome(os_window);  // on macOS titlebar opacity can depend on background_opacity
         Py_RETURN_TRUE;
@@ -1437,6 +1453,7 @@ PYWRAP0(apply_options_update) {
         OSWindow *os_window = global_state.os_windows + o;
         get_platform_dependent_config_values(os_window->handle);
         os_window->background_opacity.alpha = platform_bg_alpha(OPT(background_opacity));
+        os_window->background_opacity.requested = OPT(background_opacity);
         set_os_window_chrome(os_window);
         if (!os_window->redraw_count) os_window->redraw_count++;
         for (size_t t = 0; t < os_window->num_tabs; t++) {

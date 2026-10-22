@@ -35,6 +35,8 @@ typedef struct _GLFWwindowWin32 {
     int     lastCursorPosY;
     // The last WM_CHAR high surrogate awaiting its low surrogate.
     WCHAR   highSurrogate;
+    // Virtual key of an AltGr press delivered as text, whose release is dropped too.
+    WPARAM  altGrKey;
 
     int     minwidth, minheight, maxwidth, maxheight;
     int     numer, denom;     // aspect ratio
@@ -86,6 +88,10 @@ typedef struct _GLFWlibraryWin32 {
     GLFWtickcallback tickCallback;
     void*            tickCallbackData;
 
+    // Last dark/light setting reported, 0 until first read. Every top level
+    // window hears the settings broadcast, so a change is reported once.
+    GLFWColorScheme  colorScheme;
+
     struct {
         HINSTANCE instance;
         BOOL (WINAPI *SetProcessDPIAware)(void);
@@ -131,3 +137,4 @@ bool _glfwRegisterWindowClassWin32(void);
 void _glfwUnregisterWindowClassWin32(void);
 void _glfwWin32RegisterDropTarget(_GLFWwindow *window);
 void _glfwWin32RevokeDropTarget(_GLFWwindow *window);
+void _glfwWin32ColorSchemeMayHaveChanged(void);

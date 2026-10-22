@@ -237,18 +237,24 @@ windows_wakeup_child_monitor(void) {
 }
 
 /* Windows has no SIGUSR1, so a config-reload request (e.g. from the themes
- * kitten after it writes the chosen theme) is delivered via a per-process named
- * event. A dedicated thread waits on it and sets the same flag the SIGUSR1
- * handler would on POSIX, then wakes the io_loop. The event name embeds kitty's
- * pid so the kitten, which knows it via KITTY_PID, can open and signal it. */
+ * kitten after it writes the chosen theme, or the config file watcher) is
+ * delivered via a per-process named event. A dedicated thread waits on it and
+ * sets the same flag the SIGUSR1 handler would on POSIX, then wakes the main
+ * loop, whose parse_input() acts on it. Waking only the io_loop, which then has
+ * nothing to read, left the reload waiting for some unrelated event to wake the
+ * main loop, so a saved kitty.conf applied only on the next keypress or output.
+ * The event name embeds kitty's pid so the kitten, which knows it via KITTY_PID,
+ * can open and signal it. */
 static HANDLE reload_event = NULL;
 
 static DWORD WINAPI
 reload_event_waiter(LPVOID param) {
     HANDLE ev = (HANDLE)param;
     while (WaitForSingleObject(ev, INFINITE) == WAIT_OBJECT_0) {
+        children_mutex(lock);
         reload_config_signal_received = true;
-        windows_wakeup_child_monitor();
+        children_mutex(unlock);
+        wakeup_main_loop();
     }
     return 0;
 }
@@ -1054,6 +1060,9 @@ render_prepared_os_window(OSWindow *os_window, unsigned int active_window_id, co
     BorderRects *br = &tab->border_rects;
     draw_borders(br->vao_idx, br->num_border_rects, br->rect_buf, br->is_dirty, active_window_bg, num_visible_windows, all_windows_have_same_bg, os_window);
     br->is_dirty = false;
+#ifdef _WIN32
+    draw_title_strip(os_window, num_visible_windows > 1 && !all_windows_have_same_bg);
+#endif
     if (TD.screen && os_window->num_tabs && !os_window->has_too_few_tabs) draw_cells(&TD, os_window, true, true, false, NULL);
     unsigned int num_of_visible_windows = 0;
     Window *active_window = NULL;
@@ -1129,6 +1138,11 @@ render_os_window(OSWindow *w, monotonic_t now, bool scan_for_animated_images) {
     if (!w->fonts_data) { log_error("No fonts data found for window id: %llu", w->id); return false; }
     if (prepare_to_render_os_window(w, now, &active_window_id, &active_window_bg, &num_visible_windows, &all_windows_have_same_bg, scan_for_animated_images)) needs_render = true;
     if (w->last_active_window_id != active_window_id || w->last_active_tab != w->active_tab || w->focused_at_last_render != w->is_focused) needs_render = true;
+#ifdef _WIN32
+    // Nothing else asks for a frame when only the title changes, and the
+    // title is drawn in the title bar.
+    if (w->title_strip.title != w->window_title) needs_render = true;
+#endif
     if (w->render_calls < 3 && background_image_for_os_window(w) != NULL) needs_render = true;
     if (needs_render) render_prepared_os_window(w, active_window_id, active_window_bg, num_visible_windows, all_windows_have_same_bg);
     if (w->is_focused) change_menubar_title(w->window_title);

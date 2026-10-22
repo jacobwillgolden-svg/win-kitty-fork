@@ -1103,6 +1103,22 @@ static FreeTypeRenderCtx bold_render_ctx = NULL, normal_render_ctx = NULL;
 static FreeTypeRenderCtx
 freetype_render_ctx(bool bold) {
     FreeTypeRenderCtx *which = bold ? &bold_render_ctx : &normal_render_ctx;
+#ifdef _WIN32
+    // The title bar asks on every frame, so give up after one failure rather
+    // than retrying and logging each time. An empty pattern leaves the face to
+    // a fontconfig configuration that a packaged build does not ship, so ask
+    // for the Windows UI font by name first.
+    static bool failed[2];
+    if (!*which && !failed[bold]) {
+        if (!(*which = create_freetype_render_context("Segoe UI", bold, false))) {
+            if (PyErr_Occurred()) PyErr_Print();
+            if (!(*which = create_freetype_render_context(NULL, bold, false))) {
+                if (PyErr_Occurred()) PyErr_Print();
+                failed[bold] = true;
+            }
+        }
+    }
+#else
     if (!*which) {
         *which = create_freetype_render_context(NULL, bold, false);
         if (!*which) {
@@ -1110,6 +1126,7 @@ freetype_render_ctx(bool bold) {
             return NULL;
         }
     }
+#endif
     return *which;
 }
 
@@ -1560,8 +1577,9 @@ apply_window_chrome_state(GLFWwindow *w, WindowChromeState new_state, int width,
         // caption to it. glfwSetWindowBlur re-reads this and restyles the caption.
         { char tb[16]; snprintf(tb, sizeof tb, "%06x", (unsigned)(new_state.color & 0xffffff)); setenv("KITTY_TITLEBAR_RGB", tb, 1); }
         // The acrylic material is tinted with these two, so it needs the
-        // configured opacity, not the discounted one the renderer uses.
-        { char bo[16]; snprintf(bo, sizeof bo, "%.4f", (double)OPT(background_opacity)); setenv("KITTY_BACKGROUND_OPACITY", bo, 1); }
+        // opacity as asked for (kitty.conf, or set_background_opacity since),
+        // not the discounted one the renderer uses.
+        { char bo[16]; snprintf(bo, sizeof bo, "%.4f", (double)new_state.material_opacity); setenv("KITTY_BACKGROUND_OPACITY", bo, 1); }
 #endif
         glfwSetWindowBlur(w, new_state.background_blur);
         if (global_state.is_wayland) {
@@ -1587,6 +1605,9 @@ set_os_window_chrome(OSWindow *w) {
 
     WindowChromeState new_state;
     init_window_chrome_state(&new_state, bg, effective_os_window_alpha(w));
+#ifdef _WIN32
+    new_state.material_opacity = w->background_opacity.requested;
+#endif
     if (memcmp(&new_state, &w->last_window_chrome, sizeof(WindowChromeState)) != 0) {
         int width, height;
         glfwGetWindowSize(w->handle, &width, &height);
@@ -2001,6 +2022,9 @@ create_os_window(PyObject UNUSED *self, PyObject *args, PyObject *kw) {
         }
     }
     init_window_chrome_state(&w->last_window_chrome, OPT(background), effective_os_window_alpha(w));
+#ifdef _WIN32
+    w->last_window_chrome.material_opacity = w->background_opacity.requested;
+#endif
     if (w->is_layer_shell) {
         if (global_state.is_apple) set_layer_shell_config_for(w, lsc);
     } else apply_window_chrome_state(

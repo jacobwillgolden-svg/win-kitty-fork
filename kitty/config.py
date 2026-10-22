@@ -12,7 +12,7 @@ from .conf.utils import BadLine, parse_config_base
 from .conf.utils import load_config as _load_config
 from .constants import cache_dir, defconf, is_windows
 from .options.types import Options, defaults, option_names
-from .options.utils import KeyboardMode, KeyboardModeMap, KeyDefinition, MouseMap, MouseMapping, build_action_aliases, parse_mouse_map
+from .options.utils import KeyboardMode, KeyboardModeMap, KeyDefinition, MouseMap, MouseMapping, build_action_aliases, parse_map, parse_mouse_map
 from .types import FloatEdges
 from .typing_compat import TypedDict
 from .utils import log_error
@@ -38,6 +38,17 @@ if is_windows:
             'ctrl+left release grabbed,ungrabbed mouse_handle_click link',
             'ctrl+left press grabbed discard_event',
         ) for m in parse_mouse_map(line)
+    ]
+    # Ctrl+C and Ctrl+V are copy and paste in every other Windows terminal, and
+    # without these they reach the program as ^C and ^V, so nothing is copied and
+    # only PSReadLine pastes. Ctrl+C copies only when there is a selection and
+    # otherwise passes through as the interrupt, as Windows Terminal does.
+    # Upstream's ctrl+shift+c and ctrl+shift+v stay bound.
+    defaults.map = defaults.map + [
+        k for line in (
+            'ctrl+c copy_or_noop',
+            'ctrl+v paste_from_clipboard',
+        ) for k in parse_map(line)
     ]
 
 

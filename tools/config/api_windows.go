@@ -9,11 +9,15 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func send_reload_signal(p *process.Process) error {
+	return SignalKittyToReloadConfig(int(p.Pid))
+}
+
 // Windows has no SIGUSR1. kitty listens for config-reload requests on a
 // per-process named event (see child-monitor.c start_windows_reload_listener).
 // Open it by kitty's pid and signal it.
-func send_reload_signal(p *process.Process) error {
-	name, err := windows.UTF16PtrFromString(fmt.Sprintf(`Local\kitty-reload-%d`, p.Pid))
+func SignalKittyToReloadConfig(kitty_pid int) error {
+	name, err := windows.UTF16PtrFromString(fmt.Sprintf(`Local\kitty-reload-%d`, kitty_pid))
 	if err != nil {
 		return err
 	}

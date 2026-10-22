@@ -43,12 +43,17 @@ Close any running kitty first. The source tree keeps its own development build a
 - Keyboard input, including the ctrl and alt shortcuts, the function keys, and the arrow keys.
 - Tabs and OS windows. Closing one OS window leaves the others alone.
 - Scrollback, mouse selection, and the real Windows clipboard for copy and paste.
+- Middle click pastes the last selection, as on Linux. Windows has no selection of its own to share, so it stays inside kitty.
 - Dropping files and text onto a window, which pastes the paths or the text.
 - Transparency. With `background_blur` on you get the real Windows 11 acrylic material, matched to what Windows Terminal shows, and it stays put when the window loses focus.
-- A custom title bar that matches the terminal background, with rounded corners and minimize, maximize, and close buttons.
+- A background image and a window logo, `background_image` and `window_logo_path`.
+- A custom title bar that matches the terminal background, with the window title centred in it, rounded corners, and minimize, maximize, and close buttons.
 - Kittens, run from inside kitty. icat, hints, unicode_input, themes, ask, diff, choose-files, and the confirmation prompts all work.
 - Desktop notifications, shown as real Windows toasts.
-- Config reloading, including a theme applied from the themes kitten showing up without a restart.
+- Config reloading. Saving kitty.conf applies it straight away, and a theme applied from the themes kitten shows up without a restart.
+- Automatic dark and light themes, which follow the Windows setting as it changes.
+- New tabs and windows that open in the current directory, including after a `cd` in PowerShell.
+- `--hold`, background launches such as `launch --type=background` and `command_on_bell`, and `confirm_os_window_close`.
 - Windows specific defaults, so an empty kitty.conf already looks right. See below.
 
 ## What is not there yet
@@ -68,6 +73,11 @@ Known missing, and confirmed so.
 - Dragging content out of a kitty window. Dropping onto a window works, the other direction does not.
 - The `kitty +something` entry points from another terminal. They reach the window binary and print nothing. Inside kitty they work as normal. `kitty +icat` is removed on Windows, since it only forwards to `kitten icat`, which will not run outside kitty anyway.
 - The full `kitty --help` option list. From another terminal `--help` prints a short pointer to the online documentation instead, because the formatter needs a terminal size that Windows reports differently. `--version` prints normally.
+- Images from native programs such as fastfetch, yazi, or chafa under pwsh or cmd. The console host built into Windows drops the graphics escape codes before kitty sees them. A newer console host passes them through, see [handover/conpty-graphics.md](handover/conpty-graphics.md).
+- Fullscreen. `toggle_fullscreen` and `--start-as=fullscreen` do nothing yet. Maximize works.
+- The scrollback pager and last command output, `ctrl+shift+h` and `ctrl+shift+g`. The pager starts but never receives the text.
+- `--single-instance`, which fails to start. The ssh kitten, which needs shared memory the Windows build does not have.
+- Dragging tabs and windows to reorder or detach them, which needs the same drag support as dragging content out.
 
 Deliberate, not missing.
 
@@ -75,7 +85,7 @@ Deliberate, not missing.
 
 Not tested, so treat as unknown rather than working.
 
-- The ssh kitten, the file transfer kitten, and anything else that expects a Unix host environment.
+- The file transfer kitten, and anything else that expects a Unix host environment.
 - Sessions, watchers, and startup scripts.
 
 ## Remote control
@@ -199,6 +209,7 @@ An empty config gets these built in. An explicit setting in kitty.conf still win
 - `placement_strategy top-left`: the grid sits just under the title bar instead of floating in the centre.
 - `confirm_os_window_close 0`: closing a window does not prompt, which is how Windows terminals behave.
 - `mouse_map ctrl+left` opens the link under the cursor, matching Windows Terminal and the GNOME terminals. Upstream's `ctrl+shift+left` and plain click still work.
+- `map ctrl+c copy_or_noop` and `map ctrl+v paste_from_clipboard`: copy and paste as in Windows Terminal. Ctrl+C copies only when text is selected and otherwise reaches the program as the interrupt. Upstream's `ctrl+shift+c` and `ctrl+shift+v` still work.
 
 ## Building from source
 

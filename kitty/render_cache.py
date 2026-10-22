@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import closing, suppress
 from functools import partial
 
-from .constants import cache_dir, kitten_exe
+from .constants import cache_dir, is_windows, kitten_exe
 from .utils import lock_file, unlock_file
 
 
@@ -62,14 +62,19 @@ class ImageRenderCache:
                 os.remove(e.path)
 
     def touch(self, path: str) -> None:
-        os.utime(path, follow_symlinks=False)
+        # Python on Windows cannot set the times of a link itself and raises
+        # NotImplementedError, which the caller does not catch. The cache holds
+        # no links, so following them changes nothing.
+        os.utime(path, follow_symlinks=is_windows)
 
     def render_image(self, src_path: str, output_path: str) -> None:
         import stat
         import subprocess
         try:
             with open(src_path, 'rb') as src, open(output_path, 'wb', opener=partial(os.open, mode=stat.S_IREAD | stat.S_IWRITE)) as output:
-                cp = subprocess.run([kitten_exe(), '__convert_image__', 'RGBA'], stdin=src, stdout=output, stderr=subprocess.PIPE)
+                cp = subprocess.run(
+                    [kitten_exe(), '__convert_image__', 'RGBA'], stdin=src, stdout=output, stderr=subprocess.PIPE,
+                    creationflags=subprocess.CREATE_NO_WINDOW if is_windows else 0)  # ty: ignore[unresolved-attribute]
                 if cp.returncode != 0:
                     raise ValueError(f'Failed to convert {src_path} to RGBA data with error: {cp.stderr.decode("utf-8", "replace")}')
                 if output.seek(0, os.SEEK_END) < 8:

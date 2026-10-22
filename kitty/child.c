@@ -234,6 +234,7 @@ init_child(PyObject *module) {
 #include <windows.h>
 #include <io.h>
 #include <fcntl.h>
+#include <wchar.h>
 
 typedef VOID* HPCON;
 #ifndef PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
@@ -244,6 +245,12 @@ typedef VOID* HPCON;
 #endif
 #ifndef CREATE_NO_WINDOW
 #define CREATE_NO_WINDOW 0x08000000
+#endif
+#ifndef LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+#define LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR 0x00000100
+#endif
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
 #endif
 #ifndef CLD_EXITED
 #define CLD_EXITED    1
@@ -259,13 +266,53 @@ static PFN_CreatePseudoConsole pCreatePseudoConsole;
 static PFN_ResizePseudoConsole pResizePseudoConsole;
 static PFN_ClosePseudoConsole  pClosePseudoConsole;
 
-static bool
-load_conpty(void) {
-    if (pCreatePseudoConsole) return true;
-    HMODULE k = GetModuleHandleW(L"kernel32.dll");
+/* A conpty.dll beside kitty.exe, with the OpenConsole.exe it starts, is used
+ * in preference to the system's: a newer console host passes through what the
+ * inbox one drops, the graphics protocol's APC sequences among them, which is
+ * how WezTerm and Windows Terminal ship theirs. It is loaded by full path from
+ * the exe's own directory only, so it adds no DLL search hijack. */
+static HMODULE
+sideloaded_conpty(void) {
+    static const wchar_t name[] = L"conpty.dll";
+    wchar_t path[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return NULL;
+    wchar_t *slash = wcsrchr(path, L'\\');
+    if (!slash || (size_t)(slash + 1 - path) + sizeof(name) / sizeof(name[0]) > MAX_PATH) return NULL;
+    wcscpy(slash + 1, name);
+    HMODULE m = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (m && !GetProcAddress(m, "CreatePseudoConsole")) { FreeLibrary(m); m = NULL; }
+    return m;
+}
+
+static bool conpty_is_sideloaded = false, sideloaded_conpty_worked = false;
+
+static void
+use_conpty_from(HMODULE k) {
     pCreatePseudoConsole = (PFN_CreatePseudoConsole)(void*)GetProcAddress(k, "CreatePseudoConsole");
     pResizePseudoConsole = (PFN_ResizePseudoConsole)(void*)GetProcAddress(k, "ResizePseudoConsole");
     pClosePseudoConsole  = (PFN_ClosePseudoConsole)(void*)GetProcAddress(k, "ClosePseudoConsole");
+}
+
+static bool
+load_conpty(void) {
+    if (pCreatePseudoConsole) return true;
+    HMODULE k = sideloaded_conpty();
+    conpty_is_sideloaded = k != NULL;
+    if (!k) k = GetModuleHandleW(L"kernel32.dll");
+    use_conpty_from(k);
+    return pCreatePseudoConsole != NULL;
+}
+
+/* A sideloaded conpty.dll that cannot create a console, for example because
+ * its OpenConsole.exe is missing, must not leave kitty unable to start a shell,
+ * so fall back to the system's for good. Only before the sideloaded one has
+ * worked: consoles it made can only be resized and closed by its own functions. */
+static bool
+fall_back_to_system_conpty(void) {
+    if (!conpty_is_sideloaded || sideloaded_conpty_worked) return false;
+    conpty_is_sideloaded = false;
+    use_conpty_from(GetModuleHandleW(L"kernel32.dll"));
     return pCreatePseudoConsole != NULL;
 }
 
@@ -400,6 +447,8 @@ open_pty(PyObject *self UNUSED, PyObject *args) {
         }
         COORD size = { (SHORT)cols, (SHORT)rows };
         HRESULT hr = pCreatePseudoConsole(size, in_read, out_write, 0, &hpc);
+        if (FAILED(hr) && fall_back_to_system_conpty()) hr = pCreatePseudoConsole(size, in_read, out_write, 0, &hpc);
+        else if (SUCCEEDED(hr) && conpty_is_sideloaded) sideloaded_conpty_worked = true;
         CloseHandle(in_read); CloseHandle(out_write);  /* owned by the console now */
         if (FAILED(hr)) {
             CloseHandle(in_write); CloseHandle(out_read);

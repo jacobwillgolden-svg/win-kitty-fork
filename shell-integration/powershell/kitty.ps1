@@ -4,8 +4,9 @@
 # kitty/shell_integration.py). It wraps the prompt so kitty gets the escape codes
 # it needs: OSC 133;A marks the start of each prompt so prompt jumping works, and
 # OSC 2 sets the window title to the working directory so tabs show the folder
-# rather than the pwsh path conhost reports. The current directory for new tabs
-# is read separately from the process, so no OSC 7 is emitted here.
+# rather than the pwsh path conhost reports. kitty reads the directory for new
+# tabs from the shell process, which Set-Location never changes, so the prompt
+# also copies the current location into the process. No OSC 7 is emitted.
 
 # Guard against wrapping the prompt more than once in a session.
 if ($global:__kitty_integration_installed) { return }
@@ -18,6 +19,13 @@ function global:prompt {
     $ec = [char]27
     $st = "$ec\"
     $out = ''
+
+    if ($global:__kitty_opts -notmatch 'no-cwd') {
+        # Throws if the folder has since been deleted, and a prompt must not.
+        try {
+            [Environment]::CurrentDirectory = $executionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
+        } catch {}
+    }
 
     if ($global:__kitty_opts -notmatch 'no-prompt-mark') {
         $out += "$ec]133;A$st"

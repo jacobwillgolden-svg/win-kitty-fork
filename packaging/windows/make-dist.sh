@@ -46,6 +46,20 @@ find "$DIST" -type d -name __pycache__ -prune -exec rm -rf {} +
 find "$DIST" \( -name '*.c' -o -name '*.h' -o -name '*.go' -o -name '*.m' -o -name '*.o' \
     -o -name '*.old' -o -name '*.rc' -o -name '*.pyi' -o -name 'go.mod' -o -name 'go.sum' \) -delete
 
+echo "==> bundling a newer ConPTY"
+# A conpty.dll beside kitty.exe, with the OpenConsole.exe it starts, replaces
+# the console host built into Windows, which drops the graphics protocol that
+# native programs like fastfetch write (see docs/handover/conpty-graphics.md).
+# kitty falls back to the built-in one if these are missing or fail to start.
+CONPTY_DIR="${CONPTY_DIR:-/c/Program Files/WezTerm}"
+if [ -f "$CONPTY_DIR/conpty.dll" ] && [ -f "$CONPTY_DIR/OpenConsole.exe" ]; then
+    cp -f "$CONPTY_DIR/conpty.dll" "$CONPTY_DIR/OpenConsole.exe" "$DIST/kitty/launcher/"
+    echo "    from $CONPTY_DIR"
+else
+    echo "    WARNING: no conpty.dll and OpenConsole.exe in $CONPTY_DIR (set CONPTY_DIR)."
+    echo "    The package uses the console host built into Windows: no images from native programs."
+fi
+
 echo "==> restoring dev launcher"
 DIST_LAUNCHER_BUILT=1
 rm -f kitty/launcher/kitty.exe kitty/launcher/kitty-console.exe

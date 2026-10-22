@@ -1494,8 +1494,18 @@ class Window:
             import shlex
             import subprocess
             env = self.child.foreground_environ
-            env['KITTY_CHILD_CMDLINE'] = ' '.join(map(shlex.quote, self.child.cmdline))
-            subprocess.Popen(cb, env=env, cwd=self.child.foreground_cwd, preexec_fn=clear_handled_signals)
+            if is_windows:
+                # The child's environment cannot be read on Windows and comes back
+                # empty, which would start the command without SystemRoot or PATH.
+                # preexec_fn raises on Windows before the process exists.
+                env = os.environ | env
+                env['KITTY_CHILD_CMDLINE'] = ' '.join(map(shlex.quote, self.child.cmdline))
+                subprocess.Popen(
+                    cb, env=env, cwd=self.child.foreground_cwd,
+                    creationflags=subprocess.CREATE_NO_WINDOW)  # ty: ignore[unresolved-attribute]
+            else:
+                env['KITTY_CHILD_CMDLINE'] = ' '.join(map(shlex.quote, self.child.cmdline))
+                subprocess.Popen(cb, env=env, cwd=self.child.foreground_cwd, preexec_fn=clear_handled_signals)
         if not self.is_active:
             tab = self.tabref()
             if is_windows and tab is not None:

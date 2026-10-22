@@ -122,8 +122,10 @@ static void CALLBACK resizeTickProc(UINT id, UINT msg, DWORD_PTR user, DWORD_PTR
 // Reapply the shape the application last asked for. Windows resets the pointer
 // to the window class cursor on every WM_SETCURSOR, which it sends on every
 // mouse move, so without this the shape set by _glfwPlatformSetCursor survives
-// only until the pointer moves again.
+// only until the pointer moves again. A hidden pointer (mouse_hide_wait) stays
+// hidden the same way.
 static void applyClientCursor(_GLFWwindow* window) {
+    if (window->cursorMode != GLFW_CURSOR_NORMAL) { SetCursor(NULL); return; }
     SetCursor((window->cursor && window->cursor->win32.handle)
               ? window->cursor->win32.handle
               : LoadCursorW(NULL, (LPCWSTR) IDC_ARROW));
@@ -234,6 +236,13 @@ static LRESULT CALLBACK windowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
             _glfwInputWindowFocus(window, false);
             return 0;
 
+        case WM_SETTINGCHANGE:
+            // Switching between dark and light mode in Settings, which drives
+            // kitty's automatic dark/light themes.
+            if (lParam && wcscmp((LPCWSTR) lParam, L"ImmersiveColorSet") == 0)
+                _glfwWin32ColorSchemeMayHaveChanged();
+            break;
+
         case WM_SETCURSOR:
             // DefWindowProc answers this by setting the window class cursor,
             // and it arrives on every mouse move, so a shape the application
@@ -268,8 +277,15 @@ static LRESULT CALLBACK windowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
             int width = LOWORD(lParam), height = HIWORD(lParam);
             window->win32.iconified = wParam == SIZE_MINIMIZED;
             window->win32.maximized = wParam == SIZE_MAXIMIZED;
-            _glfwInputFramebufferSize(window, width, height);
-            _glfwInputWindowSize(window, width, height);
+            // A minimized window reports the size of its taskbar placeholder,
+            // 160x28 here, since the custom frame leaves it no non-client area.
+            // Passing that on shrank the grid to one row of 14 columns, which
+            // the console host rewrapped, and a window closed while minimized
+            // saved it as the size to reopen at.
+            if (!window->win32.iconified) {
+                _glfwInputFramebufferSize(window, width, height);
+                _glfwInputWindowSize(window, width, height);
+            }
             positionCaptionButtons(window);
             // The composition swapchain holding the GL output has to follow the
             // window, or the terminal is stretched from the old size.
@@ -327,6 +343,13 @@ static LRESULT CALLBACK windowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
             _glfwInputMouseClick(window, button, action, getKeyMods());
             return 0;
         }
+        case WM_XBUTTONDOWN: case WM_XBUTTONUP: {
+            // Back and forward. No capture, which would end a drag in progress
+            // with the other buttons when this one is released.
+            const int button = GET_XBUTTON_WPARAM(wParam) == XBUTTON1 ? GLFW_MOUSE_BUTTON_4 : GLFW_MOUSE_BUTTON_5;
+            _glfwInputMouseClick(window, button, uMsg == WM_XBUTTONDOWN ? GLFW_PRESS : GLFW_RELEASE, getKeyMods());
+            return TRUE;  // documented for the X buttons, unlike the others
+        }
 
         case WM_MOUSEWHEEL: {
             GLFWScrollEvent ev = {0};
@@ -350,6 +373,17 @@ static LRESULT CALLBACK windowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
             int mods = getKeyMods();
             const bool functional = key >= GLFW_FKEY_FIRST;
             const bool shortcutMod = mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER);
+            // AltGr arrives as ctrl+alt. When the layout makes a character of the
+            // combination, TranslateMessage has already queued it, so leave it to
+            // WM_CHAR as text instead of also sending ctrl+alt+key ahead of it.
+            if (up && window->win32.altGrKey == wParam) { window->win32.altGrKey = 0; return 0; }
+            if (!up && !functional && (mods & GLFW_MOD_CONTROL) && (mods & GLFW_MOD_ALT)) {
+                MSG m;
+                if (PeekMessageW(&m, hWnd, WM_CHAR, WM_DEADCHAR, PM_NOREMOVE) && (m.message == WM_DEADCHAR || m.wParam >= 0x20)) {
+                    window->win32.altGrKey = wParam;
+                    return 0;
+                }
+            }
             // A plain printable key (no ctrl/alt) is delivered as text by WM_CHAR,
             // to keep dead keys and layouts working. Forward everything else here:
             // functional keys (arrows, enter, tab...) and any key combined with a
@@ -361,6 +395,11 @@ static LRESULT CALLBACK windowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
                 ev.action = up ? GLFW_RELEASE : (HIWORD(lParam) & KF_REPEAT ? GLFW_REPEAT : GLFW_PRESS);
                 ev.mods = mods;
                 _glfwInputKeyboard(window, &ev);
+                // The event already carries alt+key. Drop the WM_SYSCHAR that
+                // TranslateMessage queued for it, or the letter arrives again as
+                // text and alt+b reaches the program as ESC b followed by b.
+                MSG m;
+                if (uMsg == WM_SYSKEYDOWN) PeekMessageW(&m, hWnd, WM_SYSCHAR, WM_SYSDEADCHAR, PM_REMOVE);
             }
             if (uMsg == WM_SYSKEYDOWN || uMsg == WM_SYSKEYUP) break; // allow system keys
             return 0;
@@ -394,6 +433,10 @@ static LRESULT CALLBACK windowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
                     ev.text = text;
                     ev.action = GLFW_PRESS;
                     ev.mods = getKeyMods();
+                    // Text typed with ctrl+alt held is AltGr: the modifiers went
+                    // into producing the character and are not part of it.
+                    if ((ev.mods & GLFW_MOD_CONTROL) && (ev.mods & GLFW_MOD_ALT))
+                        ev.mods &= ~(GLFW_MOD_CONTROL | GLFW_MOD_ALT);
                     _glfwInputKeyboard(window, &ev);
                 }
             }
@@ -538,6 +581,8 @@ static void cbLayout(HWND overlay, int* bw, int* bh, int* gap, int* pad) {
     UINT dpi = windowDpi(overlay);
     // 30px square buttons in a 40px strip -> 5px vertical margin; pad matches it
     // so the top and right gaps are equal. Glyphs stay small (see cbPaint).
+    // caption_buttons_width() in kitty/shaders.c mirrors this layout to keep the
+    // window title clear of the buttons, so change both together.
     *bw = *bh = MulDiv(30, dpi, 96);
     *gap = MulDiv(4, dpi, 96); *pad = MulDiv(5, dpi, 96);
 }
@@ -917,8 +962,9 @@ void _glfwPlatformDestroyWindow(_GLFWwindow* window) {
 // ---------------------------------------------------------------------------
 
 void _glfwPlatformSetWindowTitle(_GLFWwindow* window, const char* title) {
-    // The caption text is drawn in the caption colour (invisible), so this only
-    // affects the taskbar/alt-tab label.
+    // The window has no system caption to show this; kitty draws the title in
+    // its own title bar (draw_title_strip in kitty/shaders.c). This is the
+    // taskbar and alt-tab label.
     int n = MultiByteToWideChar(CP_UTF8, 0, title, -1, NULL, 0);
     if (n <= 0) return;
     WCHAR* w = calloc((size_t) n, sizeof(WCHAR));
@@ -1135,7 +1181,10 @@ void _glfwPlatformSetCursorPos(_GLFWwindow* window, double xpos, double ypos) {
     SetCursorPos(pos.x, pos.y);
 }
 void _glfwPlatformSetCursorMode(_GLFWwindow* window, int mode) {
-    if (mode == GLFW_CURSOR_HIDDEN || mode == GLFW_CURSOR_DISABLED) { (void) window; }
+    (void) mode;  // already in window->cursorMode, which applyClientCursor reads
+    // Only while the pointer is over the terminal: SetCursor would otherwise
+    // hide it over whatever window it is actually on.
+    if (window->win32.cursorTracked) applyClientCursor(window);
 }
 void _glfwPlatformSetRawMouseMotion(_GLFWwindow* window, bool enabled) { (void) window; (void) enabled; }
 bool _glfwPlatformRawMouseMotionSupported(void) { return false; }
@@ -1148,16 +1197,19 @@ int _glfwPlatformCreateCursor(_GLFWcursor* cursor, const GLFWimage* image, int x
 int _glfwPlatformCreateStandardCursor(_GLFWcursor* cursor, GLFWCursorShape shape) {
     LPCSTR id = IDC_ARROW;
     switch (shape) {
-        case GLFW_TEXT_CURSOR: id = IDC_IBEAM; break;
+        // Windows has no stock zoom, alias or copy cursor; those keep the arrow.
+        case GLFW_TEXT_CURSOR: case GLFW_VERTICAL_TEXT_CURSOR: id = IDC_IBEAM; break;
         case GLFW_POINTER_CURSOR: id = IDC_HAND; break;
-        case GLFW_CROSSHAIR_CURSOR: id = IDC_CROSS; break;
+        case GLFW_HELP_CURSOR: id = IDC_HELP; break;
+        case GLFW_CROSSHAIR_CURSOR: case GLFW_CELL_CURSOR: id = IDC_CROSS; break;
         case GLFW_WAIT_CURSOR: id = IDC_WAIT; break;
-        case GLFW_MOVE_CURSOR: id = IDC_SIZEALL; break;
-        case GLFW_NOT_ALLOWED_CURSOR: id = IDC_NO; break;
+        case GLFW_PROGRESS_CURSOR: id = IDC_APPSTARTING; break;
+        case GLFW_MOVE_CURSOR: case GLFW_GRAB_CURSOR: case GLFW_GRABBING_CURSOR: id = IDC_SIZEALL; break;
+        case GLFW_NOT_ALLOWED_CURSOR: case GLFW_NO_DROP_CURSOR: id = IDC_NO; break;
         case GLFW_EW_RESIZE_CURSOR: case GLFW_E_RESIZE_CURSOR: case GLFW_W_RESIZE_CURSOR: id = IDC_SIZEWE; break;
         case GLFW_NS_RESIZE_CURSOR: case GLFW_N_RESIZE_CURSOR: case GLFW_S_RESIZE_CURSOR: id = IDC_SIZENS; break;
-        case GLFW_NWSE_RESIZE_CURSOR: id = IDC_SIZENWSE; break;
-        case GLFW_NESW_RESIZE_CURSOR: id = IDC_SIZENESW; break;
+        case GLFW_NWSE_RESIZE_CURSOR: case GLFW_NW_RESIZE_CURSOR: case GLFW_SE_RESIZE_CURSOR: id = IDC_SIZENWSE; break;
+        case GLFW_NESW_RESIZE_CURSOR: case GLFW_NE_RESIZE_CURSOR: case GLFW_SW_RESIZE_CURSOR: id = IDC_SIZENESW; break;
         default: break;
     }
     cursor->win32.handle = LoadCursorW(NULL, (LPCWSTR) id);
@@ -1165,7 +1217,9 @@ int _glfwPlatformCreateStandardCursor(_GLFWcursor* cursor, GLFWCursorShape shape
 }
 void _glfwPlatformDestroyCursor(_GLFWcursor* cursor) { (void) cursor; }
 void _glfwPlatformSetCursor(_GLFWwindow* window, _GLFWcursor* cursor) {
-    if (window->win32.cursorTracked && cursor && cursor->win32.handle) SetCursor(cursor->win32.handle);
+    // window->cursor is already set; a shape change must not unhide the pointer.
+    (void) cursor;
+    if (window->win32.cursorTracked) applyClientCursor(window);
 }
 
 // ---------------------------------------------------------------------------

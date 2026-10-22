@@ -193,8 +193,9 @@ pull_clipboard_data(const _GLFWClipboardData *cd, const char *mime, char **out) 
 }
 
 // Windows has an eager clipboard (unlike X11/Wayland's lazy selection ownership),
-// so grab kitty's text now and hand it to the OS as CF_UNICODETEXT. There is no
-// primary selection on Windows, so only GLFW_CLIPBOARD is honoured.
+// so grab kitty's text now and hand it to the OS as CF_UNICODETEXT. Windows has
+// no primary selection, so kitty keeps that one itself: it is never handed to the
+// OS here, and reading it is answered as a self offer below.
 void _glfwPlatformSetClipboard(GLFWClipboardType t) {
     if (t != GLFW_CLIPBOARD) return;
     const _GLFWClipboardData *cd = &_glfw.clipboard;
@@ -228,8 +229,16 @@ void _glfwPlatformSetClipboard(GLFWClipboardType t) {
 }
 
 void _glfwPlatformGetClipboard(GLFWClipboardType clipboard_type, const char* mime_type, GLFWclipboardwritedatafun write_data, void* object) {
-    (void) clipboard_type;
-    if (mime_type && strcmp(mime_type, "text/plain") != 0 && strcmp(mime_type, "text/plain;charset=utf-8") != 0) return;
+    // The self offer makes kitty answer from the selection it stored, so a
+    // middle click pastes the last selection as it does on Linux.
+    if (clipboard_type == GLFW_PRIMARY_SELECTION) { write_data(object, NULL, 1); return; }
+    if (!mime_type) {
+        // A request for the list of types. It is granted without asking the
+        // user, so it must never carry the clipboard contents.
+        if (IsClipboardFormatAvailable(CF_UNICODETEXT)) write_data(object, "text/plain", strlen("text/plain"));
+        return;
+    }
+    if (strcmp(mime_type, "text/plain") != 0 && strcmp(mime_type, "text/plain;charset=utf-8") != 0) return;
     if (!OpenClipboard(_glfw.win32.helperWindowHandle)) return;
     HANDLE object_handle = GetClipboardData(CF_UNICODETEXT);
     if (object_handle) {
@@ -375,8 +384,7 @@ void _glfwPlatformUpdateGamepadGUID(char* guid) { (void)guid; }
 
 void _glfwPlatformInputColorScheme(GLFWColorScheme appearance) { (void)appearance; }
 
-GLFWAPI GLFWColorScheme glfwGetCurrentSystemColorTheme(bool query_if_unintialized) {
-    (void) query_if_unintialized;
+static GLFWColorScheme readSystemColorScheme(void) {
     HKEY key;
     DWORD light = 1, sz = sizeof(light);
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -385,6 +393,21 @@ GLFWAPI GLFWColorScheme glfwGetCurrentSystemColorTheme(bool query_if_unintialize
         RegCloseKey(key);
     }
     return light ? GLFW_COLOR_SCHEME_LIGHT : GLFW_COLOR_SCHEME_DARK;
+}
+
+GLFWAPI GLFWColorScheme glfwGetCurrentSystemColorTheme(bool query_if_unintialized) {
+    (void) query_if_unintialized;
+    if (!_glfw.win32.colorScheme) _glfw.win32.colorScheme = readSystemColorScheme();
+    return _glfw.win32.colorScheme;
+}
+
+// Called for the "ImmersiveColorSet" settings broadcast, which Windows sends
+// for colour changes of every kind, so only an actual dark/light flip counts.
+void _glfwWin32ColorSchemeMayHaveChanged(void) {
+    const GLFWColorScheme v = readSystemColorScheme();
+    if (v == _glfw.win32.colorScheme) return;
+    _glfw.win32.colorScheme = v;
+    _glfwInputColorScheme(v, false);
 }
 void _glfwPlatformChangeCursorTheme(void) {}
 

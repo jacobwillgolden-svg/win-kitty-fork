@@ -225,6 +225,21 @@ typedef struct WindowBarData {
     bool needs_render;
 } WindowBarData;
 
+#ifdef _WIN32
+// The OS window title drawn in the custom title bar, kept rendered until the
+// title, the room for it, its colour or the DPI changes.
+typedef struct TitleStripData {
+    PyObject *title;  // the title last seen, a strong ref compared by identity
+    uint8_t *buf;     // straight alpha RGBA, text_width by height
+    size_t buf_sz;
+    uint32_t texture_id;
+    unsigned avail_width, height, text_width;
+    double dpi;
+    color_type fg;
+    bool stale, truncated;
+} TitleStripData;
+#endif
+
 typedef struct PendingEntry {
     char *buf; size_t header_sz;
     size_t data_sz;
@@ -402,6 +417,10 @@ typedef struct WindowChromeState {
     bool resizable;
     int macos_colorspace;
     float background_opacity;
+#ifdef _WIN32
+    // What the acrylic material is tinted with: background_opacity.requested.
+    float material_opacity;
+#endif
 } WindowChromeState;
 
 typedef struct BackgroundImageRenderSettings {
@@ -448,6 +467,9 @@ typedef struct OSWindow {
     bool mouse_button_pressed[32];
     bool has_too_few_tabs;
     PyObject *window_title;
+#ifdef _WIN32
+    TitleStripData title_strip;
+#endif
     bool disallow_title_changes, title_is_overriden;
     bool viewport_size_dirty, viewport_updated_at_least_once;
     monotonic_t viewport_resized_at;
@@ -455,7 +477,9 @@ typedef struct OSWindow {
     bool has_pending_resizes, shown_once, ignore_resize_events;
     unsigned int redraw_count;
     WindowChromeState last_window_chrome;
-    struct { float alpha; bool os_forces_opaque, supports_transparency; } background_opacity;
+    // requested is the opacity asked for, before platform_bg_alpha discounts it
+    // into alpha. The acrylic material on Windows is tinted with that one.
+    struct { float alpha, requested; bool os_forces_opaque, supports_transparency; } background_opacity;
     FONTS_DATA_HANDLE fonts_data;
     id_type temp_font_group_id;
     enum RENDER_STATE render_state;
@@ -581,6 +605,11 @@ OSWindow* current_os_window(void);
 void os_window_regions(const OSWindow*, Region *main, Region *tab_bar);
 bool drag_scroll(Window *, OSWindow*);
 void draw_borders(ssize_t vao_idx, unsigned int num_border_rects, BorderRect *rect_buf, bool rect_data_is_dirty, color_type, unsigned int, bool, OSWindow *w);
+#ifdef _WIN32
+unsigned os_window_title_strip_height(const OSWindow*);
+void draw_title_strip(OSWindow*, bool use_default_colors);
+void free_title_strip(OSWindow*);
+#endif
 ssize_t create_cell_vao(void);
 ssize_t create_graphics_vao(void);
 ssize_t create_border_vao(void);

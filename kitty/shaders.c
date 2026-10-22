@@ -1507,6 +1507,135 @@ draw_borders(ssize_t vao_idx, unsigned int num_border_rects, BorderRect *rect_bu
 
 // }}}
 
+#ifdef _WIN32
+// Title text in the win32 custom title bar {{{
+// draw_borders() fills the strip; this draws the OS window title centred in it.
+// The room kept free for the caption buttons mirrors cbLayout() and
+// positionCaptionButtons() in glfw/win32_window.c: a 5px pad, three 30px
+// buttons with 4px gaps, scaled by dpi/96. It is kept free on both sides so the
+// title stays centred on the window, not on what is left of the buttons.
+
+#define TITLE_STRIP_FONT_PT 9.0   // the size Windows draws caption text at
+#define TITLE_STRIP_GAP 8         // logical px between the title and the buttons
+#define TITLE_STRIP_DIM 0.45f     // how far an unfocused title fades into the background
+
+static unsigned
+logical_px(unsigned v, double dpi) { return (unsigned)lround(v * dpi / 96.0); }
+
+static unsigned
+caption_buttons_width(double dpi) { return 2 * logical_px(5, dpi) + 3 * logical_px(30, dpi) + 2 * logical_px(4, dpi); }
+
+static color_type
+mix_rgb(color_type a, color_type b, float t) {
+#define C(shift) ((color_type)lroundf((float)((a >> shift) & 0xff) * (1.f - t) + (float)((b >> shift) & 0xff) * t) << shift)
+    return C(16) | C(8) | C(0);
+#undef C
+}
+
+void
+free_title_strip(OSWindow *w) {
+    TitleStripData *ts = &w->title_strip;
+    Py_CLEAR(ts->title);
+    free(ts->buf);
+    if (ts->texture_id) free_texture(&ts->texture_id);
+    zero_at_ptr(ts);
+}
+
+static bool
+render_title_strip(TitleStripData *ts, unsigned avail, unsigned height, double dpi, color_type fg) {
+    ts->stale = false; ts->fg = fg; ts->height = height; ts->dpi = dpi; ts->avail_width = avail; ts->text_width = 0;
+    const size_t sz = (size_t)4 * avail * height;
+    if (sz > ts->buf_sz) {
+        uint8_t *nb = realloc(ts->buf, sz);
+        if (!nb) return false;
+        ts->buf = nb; ts->buf_sz = sz;
+    }
+    const char *text = PyUnicode_AsUTF8(ts->title);
+    if (!text) { PyErr_Print(); return false; }
+    size_t tw = 0;
+    // A transparent background, so the acrylic, the opacity and any background
+    // image show through around the letters. The width comes back shrunk to the
+    // text, or as avail with an ellipsis when it does not fit.
+    if (!text[0] || !draw_window_title(TITLE_STRIP_FONT_PT, dpi, text, 0xff000000 | fg, 0, ts->buf, avail, height, &tw) || !tw) return false;
+    // The colours come back premultiplied. The texture is sRGB and the graphics
+    // program premultiplies after decoding it, so hand it straight alpha, or
+    // every antialiased edge comes out too dark.
+    for (uint8_t *p = ts->buf, *end = ts->buf + (size_t)4 * tw * height; p < end; p += 4) {
+        const unsigned a = p[3];
+        if (a && a < 255) for (int i = 0; i < 3; i++) p[i] = (uint8_t)MIN(255u, (p[i] * 255u + a / 2) / a);
+    }
+    // Never on unit 2, whose 2D texture is the decorations map of the cells.
+    glActiveTexture(GL_TEXTURE0 + GRAPHICS_UNIT);
+    if (!ts->texture_id) {
+        glGenTextures(1, &ts->texture_id);
+        glBindTexture(GL_TEXTURE_2D, ts->texture_id);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    } else glBindTexture(GL_TEXTURE_2D, ts->texture_id);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB_ALPHA, (GLsizei)tw, (GLsizei)height, 0, GL_RGBA, GL_UNSIGNED_BYTE, ts->buf);
+    ts->text_width = (unsigned)tw;
+    return true;
+}
+
+void
+draw_title_strip(OSWindow *w, bool use_default_colors) {
+    TitleStripData *ts = &w->title_strip;
+    // Note the title before any early return: render_os_window() keeps asking
+    // for a frame for as long as this differs from window_title.
+    if (ts->title != w->window_title) {
+        Py_CLEAR(ts->title);
+        ts->title = Py_XNewRef(w->window_title);
+        ts->stale = true;
+    }
+    if (w->viewport_width <= 0 || w->viewport_height <= 0 || w->num_tabs <= w->active_tab) return;
+    const unsigned vw = (unsigned)w->viewport_width, strip = MIN(os_window_title_strip_height(w), (unsigned)w->viewport_height);
+    if (!strip || !ts->title || !PyUnicode_Check(ts->title) || !w->fonts_data) return;
+    Tab *tab = w->tabs + w->active_tab;
+    const double xdpi = w->fonts_data->logical_dpi_x, ydpi = w->fonts_data->logical_dpi_y;
+    const unsigned reserve = caption_buttons_width(xdpi) + logical_px(TITLE_STRIP_GAP, xdpi);
+    if (vw <= 2 * reserve + strip) return;
+    const unsigned avail = vw - 2 * reserve;
+    // The same colours as the strip, which draw_borders() takes from the active
+    // window unless the visible windows disagree.
+    color_type fg = OPT(foreground), bg = OPT(background);
+    if (!use_default_colors && tab->num_windows > tab->active_window) {
+        Screen *s = tab->windows[tab->active_window].render_data.screen;
+        ColorProfile *c;
+        if (s && (c = s->color_profile)) {
+            fg = colorprofile_to_color(c, c->overridden.default_fg, c->configured.default_fg).rgb;
+            bg = colorprofile_to_color(c, c->overridden.default_bg, c->configured.default_bg).rgb;
+        }
+    }
+    if (!w->is_focused) fg = mix_rgb(fg, bg, TITLE_STRIP_DIM);
+    // A title that fitted keeps fitting while the window is wider than it, so a
+    // live resize only renders it again once it has to be cut short.
+    const bool fits = ts->truncated ? avail == ts->avail_width : avail > ts->text_width;
+    if (ts->stale || !fits || fg != ts->fg || strip != ts->height || ydpi != ts->dpi) {
+        render_title_strip(ts, avail, strip, ydpi, fg);
+        ts->truncated = ts->text_width >= avail;
+    }
+    if (!ts->text_width) return;
+    bind_program(GRAPHICS_PROGRAM);
+    // set_cell_uniforms() may not have run yet this frame.
+    glUniform1i(graphics_program_layouts[GRAPHICS_PROGRAM].uniforms.image, GRAPHICS_UNIT);
+    // Some VAO has to be bound for the draw, as in draw_bg_image().
+    bind_vertex_array(tab->border_rects.vao_idx);
+    ImageRenderData data = {.texture_id = ts->texture_id};
+    gpu_data_for_image(&data, -1, 1, 1, -1);
+    save_viewport_using_top_left_origin(
+        (GLsizei)((vw - ts->text_width) / 2), 0, (GLsizei)ts->text_width, (GLsizei)ts->height, w->viewport_height);
+    if (!w->needs_layers) glEnable(GL_FRAMEBUFFER_SRGB);
+    draw_graphics(GRAPHICS_PROGRAM, &data, 0, 1, 1.f);
+    if (!w->needs_layers) glDisable(GL_FRAMEBUFFER_SRGB);
+    restore_viewport();
+    unbind_program(); unbind_vertex_array();
+}
+// }}}
+#endif
+
 // Cursor Trail {{{
 void
 draw_cursor_trail(CursorTrail *trail, Window *active_window) {

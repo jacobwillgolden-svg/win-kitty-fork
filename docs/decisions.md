@@ -16,7 +16,9 @@ The effect graph runs against mingw, which is the port's toolchain. Its headers 
 
 A composition tree always draws above the window's redirection surface, so an acrylic sprite on an ordinary window would cover the terminal. The window takes WS_EX_NOREDIRECTIONBITMAP so it has no such surface, and every pixel comes from the composition tree instead: the acrylic underneath, the OpenGL output above it in a composition swapchain. This is the shape Windows Terminal uses, and for the same reason.
 
-OpenGL reaches the swapchain through WGL_NV_DX_interop2, an extension AMD and NVIDIA ship and Intel does not reliably. The swapchain back buffer is registered with GL once and left bound as a framebuffer, and kitty renders through bind_framebuffer_for_output, which rebinds framebuffer 0 every frame, so the renderer is untouched. Each present blits framebuffer 0 into the back buffer, flipping Y because OpenGL puts the origin at the bottom left and a DXGI texture puts it at the top left. When the interop extension is missing the window falls back to glass, transparent with no material.
+OpenGL reaches the swapchain through WGL_NV_DX_interop2, an extension AMD and NVIDIA ship and Intel does not reliably. kitty renders through bind_framebuffer_for_output, which rebinds framebuffer 0 every frame, so the renderer is untouched. Each present blits framebuffer 0 into a canvas, an ordinary D3D11 texture registered with GL, flipping Y because OpenGL puts the origin at the bottom left and a DXGI texture puts it at the top left, and D3D then copies the canvas into the swapchain's current back buffer and presents. When the interop extension is missing the window falls back to glass, transparent with no material.
+
+GL used to draw into the swapchain back buffer directly, registered with the interop once. On NVIDIA (driver 592, RTX 4060 laptop) that showed the material and nothing of the terminal: GL read back what it drew, but none of it was presented, while a D3D clear of the same buffer was. Most likely the interop stays on the buffer it was handed while the flip model swapchain puts a different one behind buffer 0 at every present. The canvas costs one GPU copy a frame and does not depend on how a driver treats swapchain buffers.
 
 Windows.UI.Composition also refuses to activate on a thread with no DispatcherQueue, and reports that as a bare access denied from RoActivateInstance. One queue is made for the thread and never released, because releasing it when a window closes leaves the next window unable to make another.
 
@@ -116,3 +118,19 @@ Windows terminals close without a prompt. The default also mattered while the co
 Windows Terminal and the GNOME terminals open a link on Ctrl+click, so that is the binding a Windows user tries first. Upstream binds Ctrl+Shift+click instead, which is left in place, as is the plain click. The two are added rather than swapped, because they use different triggers and nothing else was bound to Ctrl+click.
 
 The press is discarded in grabbed mode, mirroring what upstream does for Ctrl+Shift. The release is what opens the URL, so a program holding the mouse must not also receive the press, or it acts on the click as well.
+
+## Ctrl+C and Ctrl+V copy and paste, alongside upstream's Ctrl+Shift
+
+Ctrl+C and Ctrl+V are copy and paste in Windows Terminal and conhost, so they are what a Windows user presses. Without a binding kitty sends them to the program as ^C and ^V, which copies nothing, and pastes only at a PowerShell prompt because PSReadLine reads the clipboard itself on ^V. Inside Claude Code, vim or ssh nothing happens.
+
+Ctrl+C uses `copy_or_noop`, which copies when there is a selection and otherwise lets the key through, encoded for whatever keyboard mode the program asked for, so the interrupt still works. `copy_or_interrupt` was not used because it always writes a legacy ^C. Ctrl+V gives up the literal ^V, which vim uses for visual block; Windows Terminal makes the same trade, vim on Windows accepts Ctrl+Q instead, and `map ctrl+v` in kitty.conf restores it.
+
+## The primary selection lives inside kitty
+
+Windows has no primary selection, and the backend used to answer a read of it with the system clipboard. Middle click therefore pasted the clipboard, which is how kitty behaves on macOS, while kitty still claimed to have a selection of its own. A read of the primary selection is now answered as a self offer, the signal the X11 and Wayland backends give when kitty itself owns the selection, so kitty serves what it stored when text was selected. Middle click pastes the last selection, as it does on Linux. Nothing else on the system can see that selection, which is the cost of having it at all on Windows.
+
+The same function answered a request for the list of clipboard types with the clipboard text. kitty grants that request without asking the user, because on other platforms the answer holds only type names, so any program whose escape codes reach kitty could read the clipboard unprompted. It now lists `text/plain` when the clipboard holds text and nothing otherwise.
+
+## PowerShell's location is copied into its process
+
+kitty finds the directory for a new tab or window by reading the shell's process directory. PowerShell's `Set-Location` never changes that, deliberately, since one process can host several runspaces, so after a `cd` new tabs still opened where the shell started. The prompt in the PowerShell integration now sets `[Environment]::CurrentDirectory` to the current file system location. The cost is the one every other shell already has: the shell holds its current directory open, so it cannot be deleted while a prompt sits in it. Emitting OSC 7 was the alternative, but kitty ignores OSC 7 on Windows today, and whether the console host passes it through has not been tested. `no-cwd` in `shell_integration` turns the copy off.
