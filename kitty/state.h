@@ -420,6 +420,8 @@ typedef struct WindowChromeState {
 #ifdef _WIN32
     // What the acrylic material is tinted with: background_opacity.requested.
     float material_opacity;
+    // Whether the desktop shows through the window, see os_window_is_see_through().
+    bool see_through;
 #endif
 } WindowChromeState;
 

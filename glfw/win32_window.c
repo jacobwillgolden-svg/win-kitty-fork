@@ -164,6 +164,13 @@ static float backgroundOpacity(void) {
     return (float) v;
 }
 
+// Whether the desktop actually shows through: an opacity below 1 and no
+// background image over it. See updateLayeredAlpha.
+static bool seeThroughRequested(void) {
+    const char* s = getenv("KITTY_SEE_THROUGH");
+    return s && *s == '1';
+}
+
 // ---------------------------------------------------------------------------
 // Window procedure
 // ---------------------------------------------------------------------------
@@ -795,6 +802,34 @@ static void styleTitlebar(_GLFWwindow* window) {
     if (window->win32.captionButtons) cbPaint(window->win32.captionButtons);
 }
 
+// Chrome, Edge, Electron apps and Firefox stop drawing a window they find
+// covered by others, so a video behind a maximized see-through kitty froze on
+// its last frame and stopped playing. They count a window as solid unless it
+// is layered with an alpha below 255 (IsWindowVisibleAndFullyOpaque in
+// Chromium's ui/gfx/win/hwnd_util.cc), and cannot see the per pixel alpha that
+// blur-behind or the acrylic tree gives. So while the desktop shows through,
+// the window is layered at 254. DWM keeps the per pixel alpha under it, and
+// 254 of 255 is too little to see. With an opaque kitty they still stop
+// drawing what nobody can see. glfwSetWindowOpacity shares the attribute.
+static void updateLayeredAlpha(_GLFWwindow* window) {
+    HWND hwnd = window->win32.handle;
+    if (!hwnd) return;
+    BYTE alpha = (BYTE)(255 * window->win32.opacity);
+    if (window->win32.transparent && window->win32.seeThrough && alpha > 254) alpha = 254;
+    LONG ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+    BYTE current = 255; DWORD flags;
+    if ((ex & WS_EX_LAYERED) && !GetLayeredWindowAttributes(hwnd, NULL, &current, &flags)) current = 0;
+    if (alpha == current) return;
+    if (alpha == 255) SetWindowLongW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+    else {
+        if (!(ex & WS_EX_LAYERED)) SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+    }
+    // They look again on window events, and a style change raises none, so
+    // turning the panorama on or off would wait for the next focus change.
+    NotifyWinEvent(EVENT_OBJECT_STATECHANGE, hwnd, OBJID_WINDOW, CHILDID_SELF);
+}
+
 // Transparency + real frosted acrylic on the window itself (no second window,
 // so no drag ghost).
 //
@@ -838,6 +873,7 @@ static void updateWindowComposition(_GLFWwindow* window) {
         if (!window->win32.acrylic) _glfwWin32AcrylicCreate(window);
         if (window->win32.acrylic) {
             _glfwWin32AcrylicSetTint(window, titlebarRGB(), backgroundOpacity());
+            updateLayeredAlpha(window);
             return;
         }
         // Creating it failed, most likely no WGL_NV_DX_interop2. Fall through
@@ -858,6 +894,7 @@ static void updateWindowComposition(_GLFWwindow* window) {
         DWORD backdrop = 1 /* DWMSBT_NONE */;
         _glfw.win32.dwmapi.SetWindowAttribute(hwnd, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop, sizeof(backdrop));
     }
+    updateLayeredAlpha(window);
 }
 
 int _glfwPlatformCreateWindow(_GLFWwindow* window, const _GLFWwndconfig* wndconfig,
@@ -1139,16 +1176,15 @@ void _glfwPlatformSetWindowFloating(_GLFWwindow* window, bool enabled) {
 void _glfwPlatformSetWindowMousePassthrough(_GLFWwindow* window, bool enabled) { (void) window; (void) enabled; }
 void _glfwPlatformSetWindowOpacity(_GLFWwindow* window, float opacity) {
     window->win32.opacity = opacity;
-    LONG ex = GetWindowLongW(window->win32.handle, GWL_EXSTYLE);
-    if (opacity < 1.f) {
-        SetWindowLongW(window->win32.handle, GWL_EXSTYLE, ex | WS_EX_LAYERED);
-        SetLayeredWindowAttributes(window->win32.handle, 0, (BYTE)(255 * opacity), LWA_ALPHA);
-    } else SetWindowLongW(window->win32.handle, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+    updateLayeredAlpha(window);
 }
 void _glfwPlatformUpdateIMEState(_GLFWwindow* w, const GLFWIMEUpdateEvent* ev) { (void) w; (void) ev; }
 
 int _glfwPlatformSetWindowBlur(_GLFWwindow* window, int value) {
     window->win32.blur = value;
+    // Kept per window: WM_SETFOCUS reapplies the composition, and by then the
+    // environment may hold another window's value.
+    window->win32.seeThrough = seeThroughRequested();
     updateWindowComposition(window);
     styleTitlebar(window);  // re-read KITTY_TITLEBAR_RGB (config/theme may have changed)
     return _glfw.win32.dwmapi.SetWindowAttribute != NULL;

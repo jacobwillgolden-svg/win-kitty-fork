@@ -105,6 +105,10 @@ They are a WS_CHILD layered window in every mode except acrylic. A child composi
 
 Transparent with blur off still uses DwmEnableBlurBehindWindow with an empty blur region, which gives per pixel alpha with no blur of its own and without extending the window frame. A plain Win32 window is opaque whatever the framebuffer alpha is, so it is still needed there. The blur mode does not use it, because that path has no redirection surface and takes its transparency from the composition tree. Two other approaches failed first. DwmExtendFrameIntoClientArea, the sheet of glass trick, makes DWM paint its own caption over the custom one. Turning off DWM non client rendering to hide that caption forces the classic Windows 98 frame in every mode.
 
+## Layered at 254 while see-through, so videos behind keep playing
+
+Browsers decide that a window is covered from its styles alone, and a window lets them see through it only by being layered below full alpha (see docs/windows-internals.md). The other ways through their test all cost something real. A colour key makes every pixel of that exact colour a hole that clicks fall through. WS_EX_TRANSPARENT makes the whole window click-through. A tool window leaves the taskbar and Alt+Tab. A window region that is not a plain rectangle loses the Windows 11 rounded corners. An alpha of 254 dims the window by one step in 255, which cannot be seen. Measured with a video in Chrome behind a covering kitty, it took Chrome from hidden with the video paused to visible at the full 30 frames a second, in the glass mode and the acrylic one, with both looking as before. The window is only layered while the desktop shows through: behind a solid kitty, or the panorama, the browsers still stop drawing what nobody can see.
+
 ## The maximized size is not saved as the window size
 
 Closing a maximized window used to save the full screen size, so the next launch opened maximized and then restored to full screen. The port records the window size only while the window is not maximized, so it always holds the last real size to restore to.

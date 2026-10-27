@@ -42,6 +42,7 @@ typedef struct _GLFWwindowWin32 {
     int     numer, denom;     // aspect ratio
     float   opacity;
     int     blur;             // background_blur radius (0 = off)
+    bool    seeThrough;       // what is behind shows through, from KITTY_SEE_THROUGH
     bool    customFrame;      // reclaim the caption for an acrylic custom title bar
     HWND    captionButtons;   // layered overlay hosting min/max/close
     void*   dropTarget;       // IDropTarget* registered for OLE drag-and-drop (drop-in)

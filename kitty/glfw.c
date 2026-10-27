@@ -1580,6 +1580,8 @@ apply_window_chrome_state(GLFWwindow *w, WindowChromeState new_state, int width,
         // opacity as asked for (kitty.conf, or set_background_opacity since),
         // not the discounted one the renderer uses.
         { char bo[16]; snprintf(bo, sizeof bo, "%.4f", (double)new_state.material_opacity); setenv("KITTY_BACKGROUND_OPACITY", bo, 1); }
+        // So that browsers behind keep drawing, see updateLayeredAlpha in glfw/win32_window.c.
+        setenv("KITTY_SEE_THROUGH", new_state.see_through ? "1" : "0", 1);
 #endif
         glfwSetWindowBlur(w, new_state.background_blur);
         if (global_state.is_wayland) {
@@ -1587,6 +1589,22 @@ apply_window_chrome_state(GLFWwindow *w, WindowChromeState new_state, int width,
         }
 #endif
 }
+
+#ifdef _WIN32
+// An opacity below 1 lets the desktop show through, unless a background image
+// covers it: the image is drawn opaque, apart from any see-through pixels it
+// has itself. Checked without background_image_for_os_window(), which loads
+// the image the first time it is asked.
+static bool
+os_window_is_see_through(OSWindow *w) {
+    if (!w->background_opacity.supports_transparency || w->background_opacity.requested >= 1.f) return false;
+    if (w->background_image.no_image) return true;
+    if (w->background_image.override || OPT(background_images).count) return false;
+    // set-background-image --configured, with no image in kitty.conf
+    return !(global_state.background_images.count &&
+             global_state.background_images.generation == OPT(background_images).generation);
+}
+#endif
 
 void
 set_os_window_chrome(OSWindow *w) {
@@ -1607,6 +1625,7 @@ set_os_window_chrome(OSWindow *w) {
     init_window_chrome_state(&new_state, bg, effective_os_window_alpha(w));
 #ifdef _WIN32
     new_state.material_opacity = w->background_opacity.requested;
+    new_state.see_through = os_window_is_see_through(w);
 #endif
     if (memcmp(&new_state, &w->last_window_chrome, sizeof(WindowChromeState)) != 0) {
         int width, height;
@@ -2024,6 +2043,7 @@ create_os_window(PyObject UNUSED *self, PyObject *args, PyObject *kw) {
     init_window_chrome_state(&w->last_window_chrome, OPT(background), effective_os_window_alpha(w));
 #ifdef _WIN32
     w->last_window_chrome.material_opacity = w->background_opacity.requested;
+    w->last_window_chrome.see_through = os_window_is_see_through(w);
 #endif
     if (w->is_layer_shell) {
         if (global_state.is_apple) set_layer_shell_config_for(w, lsc);

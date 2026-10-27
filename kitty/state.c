@@ -1611,6 +1611,7 @@ pyset_background_image(PyObject *self UNUSED, PyObject *args, PyObject *kw) {
                 os_window->background_image.global_bg_images_idx = increment_bg_image_idx(idx, global_index);
             } else if (global_index < 0) os_window->background_image.no_image = true;
             else os_window->background_image.global_bg_images_idx = global_index;
+            set_os_window_chrome(os_window);  // an image decides whether the desktop shows through
         END_WITH_OS_WINDOW
     }
     if (bgimage) free_bgimage(&bgimage, true);
