@@ -11,7 +11,8 @@
 //
 //   DesktopWindowTarget
 //     ContainerVisual
-//       SpriteVisual  acrylic effect brush     <- bottom
+//       SpriteVisual  colour brush             <- bottom, the clear glass
+//       SpriteVisual  acrylic effect brush     <- faded in by the fog, see sc_fogFrom
 //       SpriteVisual  swapchain surface brush  <- top, the OpenGL output
 //
 // kitty's renderer is untouched and draws to framebuffer 0. Each present blits
@@ -80,6 +81,19 @@
 // on that path.
 static const float sc_noiseOpacity = 0.02f;
 
+// The fog. Windows only hands out the backdrop already blurred, at one
+// strength, so the depth of the fog is a fade between two layers: the clear
+// glass (the tint alone, over the desktop seen sharp, which is what
+// background_blur 0 shows) and the acrylic over it. At an opacity of
+// sc_fogFrom or less it is all clear glass, and the acrylic fades in from
+// there until at 1 it is all fog.
+static const float sc_fogFrom = 0.0f;
+// The acrylic's own tint opacity. It stays put while the opacity moves the
+// fade: following the opacity as well would make the full fog nearly solid.
+// Lighter keeps more of the colour behind, but over a white page the fog
+// turns pale grey and light text gets hard to read.
+static const float sc_fogTint = 0.45f;
+
 // Set KITTY_ACRYLIC_DEBUG=1 to trace which step gives up. Every failure here
 // is silent by design, since the window still works without the material.
 static bool acrylicDebug(void) {
@@ -98,6 +112,7 @@ static bool acrylicDebug(void) {
 
 typedef __x_ABI_CWindows_CUI_CComposition_CICompositor Compositor;
 typedef __x_ABI_CWindows_CUI_CComposition_CICompositionBrush CompositionBrush;
+typedef __x_ABI_CWindows_CUI_CComposition_CICompositionColorBrush CompositionColorBrush;
 typedef __x_ABI_CWindows_CUI_CComposition_CICompositionEffectFactory CompositionEffectFactory;
 typedef __x_ABI_CWindows_CUI_CComposition_CICompositionEffectBrush CompositionEffectBrush;
 typedef __x_ABI_CWindows_CUI_CComposition_CICompositionGraphicsDevice CompositionGraphicsDevice;
@@ -803,6 +818,8 @@ typedef struct _GLFWacrylicWin32 {
     CompositionTarget *target;
     CompositionEffectBrush *acrylicBrush;
     SpriteVisual *acrylicVisual;
+    Visual *acrylicVisualBase;      // the same visual, whose opacity is the fog
+    CompositionColorBrush *clearBrush;  // the clear glass beneath it
     HSTRING backdropName;
     HSTRING noiseName;
     CompositionBrush *noiseBrushBase;
@@ -817,7 +834,7 @@ typedef struct _GLFWacrylicWin32 {
     int width, height;
     int pendingWidth, pendingHeight;  // 0 when there is nothing to apply
     unsigned int tintRgb;
-    float tintOpacity;
+    float tintOpacity;  // the background opacity asked for, which sets the fog
     bool locked;      // interop texture currently locked for GL use
     bool bound;       // framebuffer bound and usable
 } _GLFWacrylicWin32;
@@ -829,6 +846,23 @@ static _GLFWacrylicWin32 *acrylic_of(_GLFWwindow *window) {
 bool _glfwWin32AcrylicActive(_GLFWwindow *window) {
     const _GLFWacrylicWin32 *a = acrylic_of(window);
     return a != NULL && a->bound;
+}
+
+// A sharp edge shows through even a thin share of the clear glass, so a
+// straight fade looks mostly clear until near its end. The square root brings
+// the fog on sooner: half way along is about 70% fog.
+static float fogOf(float opacity) {
+    if (opacity <= sc_fogFrom) return 0.f;
+    return opacity >= 1.f ? 1.f : sqrtf((opacity - sc_fogFrom) / (1.f - sc_fogFrom));
+}
+
+// Sets the fade for the opacity asked for. The clear glass is tinted the way
+// kitty tints its own background without blur (platform_bg_alpha in
+// kitty/state.c), so with no fog the window looks just as it would there.
+static void applyFog(_GLFWacrylicWin32 *a) {
+    if (a->clearBrush) a->clearBrush->lpVtbl->put_Color(a->clearBrush, GetEffectiveTintColor(a->tintRgb, a->tintOpacity));
+    if (a->acrylicVisualBase) a->acrylicVisualBase->lpVtbl->put_Opacity(a->acrylicVisualBase, fogOf(a->tintOpacity));
+    ADBG("opacity %.2f: fog %.2f", a->tintOpacity, fogOf(a->tintOpacity));
 }
 
 // Build the effect graph and hand it the two source brushes. Split out because
@@ -853,8 +887,8 @@ static HRESULT buildAcrylicBrush(_GLFWacrylicWin32 *a) {
     CHECK(backdropParameterObject->lpVtbl->QueryInterface(backdropParameterObject, &kIID_GraphicsEffectSource, (void **)&backdropParameter));
     CHECK(noiseParameterObject->lpVtbl->QueryInterface(noiseParameterObject, &kIID_GraphicsEffectSource, (void **)&noiseParameter));
 
-    tintColor = GetEffectiveTintColor(a->tintRgb, a->tintOpacity);
-    luminosityColor = GetEffectiveLuminosityColor(a->tintRgb, a->tintOpacity);
+    tintColor = GetEffectiveTintColor(a->tintRgb, sc_fogTint);
+    luminosityColor = GetEffectiveLuminosityColor(a->tintRgb, sc_fogTint);
 
     tintColorEffect = MakeColorSource(L"TintColor", tintColor);
     luminosityColorEffect = MakeColorSource(L"LuminosityColor", luminosityColor);
@@ -991,12 +1025,12 @@ static HRESULT createCompositionTree(_GLFWacrylicWin32 *a, HWND hwnd) {
     CompositionBackdropBrush *backdropBrush = NULL;
     CompositionSurface *swapChainSurface = NULL;
     CompositionSurfaceBrush *swapChainBrush = NULL;
-    CompositionBrush *swapChainBrushBase = NULL;
+    CompositionBrush *swapChainBrushBase = NULL, *clearBrushBase = NULL;
     ContainerVisual *root = NULL;
-    Visual *rootVisual = NULL, *acrylicVisualBase = NULL, *contentVisualBase = NULL;
-    Visual2 *rootVisual2 = NULL, *acrylicVisual2 = NULL, *contentVisual2 = NULL;
+    Visual *rootVisual = NULL, *clearVisualBase = NULL, *contentVisualBase = NULL;
+    Visual2 *rootVisual2 = NULL, *clearVisual2 = NULL, *acrylicVisual2 = NULL, *contentVisual2 = NULL;
     VisualCollection *children = NULL;
-    SpriteVisual *contentVisual = NULL;
+    SpriteVisual *clearVisual = NULL, *contentVisual = NULL;
     Vector2 fill;
 
     CHECK(MakeString(L"Windows.UI.Composition.Compositor", &classId));
@@ -1039,8 +1073,17 @@ static HRESULT createCompositionTree(_GLFWacrylicWin32 *a, HWND hwnd) {
     CHECK(root->lpVtbl->QueryInterface(root, &kIID_Visual2, (void **)&rootVisual2));
     CHECK(rootVisual2->lpVtbl->put_RelativeSizeAdjustment(rootVisual2, fill));
 
+    // The clear glass, under the acrylic: see sc_fogFrom.
+    CHECK(a->compositor->lpVtbl->CreateColorBrushWithColor(a->compositor, GetEffectiveTintColor(a->tintRgb, a->tintOpacity), &a->clearBrush));
+    CHECK(a->clearBrush->lpVtbl->QueryInterface(a->clearBrush, &kIID_CompositionBrush, (void **)&clearBrushBase));
+    CHECK(a->compositor->lpVtbl->CreateSpriteVisual(a->compositor, &clearVisual));
+    CHECK(clearVisual->lpVtbl->put_Brush(clearVisual, clearBrushBase));
+    CHECK(clearVisual->lpVtbl->QueryInterface(clearVisual, &kIID_Visual, (void **)&clearVisualBase));
+    CHECK(clearVisual->lpVtbl->QueryInterface(clearVisual, &kIID_Visual2, (void **)&clearVisual2));
+    CHECK(clearVisual2->lpVtbl->put_RelativeSizeAdjustment(clearVisual2, fill));
+
     CHECK(a->compositor->lpVtbl->CreateSpriteVisual(a->compositor, &a->acrylicVisual));
-    CHECK(a->acrylicVisual->lpVtbl->QueryInterface(a->acrylicVisual, &kIID_Visual, (void **)&acrylicVisualBase));
+    CHECK(a->acrylicVisual->lpVtbl->QueryInterface(a->acrylicVisual, &kIID_Visual, (void **)&a->acrylicVisualBase));
     CHECK(a->acrylicVisual->lpVtbl->QueryInterface(a->acrylicVisual, &kIID_Visual2, (void **)&acrylicVisual2));
     CHECK(acrylicVisual2->lpVtbl->put_RelativeSizeAdjustment(acrylicVisual2, fill));
 
@@ -1054,9 +1097,11 @@ static HRESULT createCompositionTree(_GLFWacrylicWin32 *a, HWND hwnd) {
     CHECK(contentVisual2->lpVtbl->put_RelativeSizeAdjustment(contentVisual2, fill));
 
     CHECK(buildAcrylicBrush(a));
+    applyFog(a);
 
     CHECK(root->lpVtbl->get_Children(root, &children));
-    CHECK(children->lpVtbl->InsertAtBottom(children, acrylicVisualBase));
+    CHECK(children->lpVtbl->InsertAtBottom(children, a->acrylicVisualBase));
+    CHECK(children->lpVtbl->InsertAtBottom(children, clearVisualBase));
     CHECK(children->lpVtbl->InsertAtTop(children, contentVisualBase));
     CHECK(a->target->lpVtbl->put_Root(a->target, rootVisual));
     return S_OK;
@@ -1168,11 +1213,14 @@ void _glfwWin32AcrylicDestroy(_GLFWwindow *window) {
     _GLFWacrylicWin32 *a = acrylic_of(window);
     if (!a) return;
     window->win32.acrylic = NULL;
+    ADBG("composition tree destroyed");
 
     unbindCanvas(a);
     if (a->interopDevice && a->gl.CloseDevice) a->gl.CloseDevice(a->interopDevice);
     if (a->acrylicBrush) a->acrylicBrush->lpVtbl->Release(a->acrylicBrush);
+    if (a->acrylicVisualBase) a->acrylicVisualBase->lpVtbl->Release(a->acrylicVisualBase);
     if (a->acrylicVisual) a->acrylicVisual->lpVtbl->Release(a->acrylicVisual);
+    if (a->clearBrush) a->clearBrush->lpVtbl->Release(a->clearBrush);
     if (a->noiseBrushBase) a->noiseBrushBase->lpVtbl->Release(a->noiseBrushBase);
     if (a->backdropBrushBase) a->backdropBrushBase->lpVtbl->Release(a->backdropBrushBase);
     if (a->target) a->target->lpVtbl->Release(a->target);
@@ -1191,9 +1239,12 @@ void _glfwWin32AcrylicSetTint(_GLFWwindow *window, unsigned int rgb, float opaci
     _GLFWacrylicWin32 *a = acrylic_of(window);
     if (!a) return;
     if (a->tintRgb == rgb && a->tintOpacity == opacity) return;
+    const bool recolour = a->tintRgb != rgb;
     a->tintRgb = rgb;
     a->tintOpacity = opacity;
-    if (a->acrylicVisual) buildAcrylicBrush(a);
+    // Only a new colour rebuilds the effect graph. The opacity moves the fade.
+    if (recolour && a->acrylicVisual) buildAcrylicBrush(a);
+    applyFog(a);
 }
 
 // Everything that needs a current GL context lives here, not in Create.
