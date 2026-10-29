@@ -132,9 +132,38 @@ freelocale(locale_t loc) { if (loc) _free_locale(loc); }
 static inline __attribute__((unused)) locale_t
 uselocale(locale_t loc) { (void)loc; return (locale_t)0; }
 
-/* mkostemp = mkstemp + open flags; MinGW has mkstemp, so drop the flags. */
+/* mkostemp = mkstemp + open flags. MinGW's mkstemp opens without leave to
+ * delete, and Windows won't unlink an open file without it, so the unlink()
+ * the disk cache makes straight after failed and every cache file it retired
+ * stayed on disk (65 GB in ~/.cache/kitty by 2026-10-29, ~1 GB a minute with
+ * big pictures streaming). Opened _O_TEMPORARY instead: deleted when its last
+ * handle closes, even on a crash, and open to the unlink. _O_NOINHERIT is the
+ * O_CLOEXEC both callers ask for, so the flags still go unused. */
+#include <errno.h>
+#include <fcntl.h>
+#include <io.h>
+#include <string.h>
+#include <sys/stat.h>
+static inline __attribute__((unused)) int
+win_mkostemp(char *tmpl) {
+    static const char chars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    static unsigned long long state;
+    size_t len = strlen(tmpl), xs = 0;
+    while (xs < len && tmpl[len - 1 - xs] == 'X') xs++;
+    if (xs < 6) { errno = EINVAL; return -1; }
+    if (!state) state = (GetTickCount64() ^ ((unsigned long long)GetCurrentProcessId() << 32) ^ (unsigned long long)(size_t)tmpl) | 1;
+    for (int attempt = 0; attempt < 100; attempt++) {
+        for (size_t i = len - xs; i < len; i++) {
+            state ^= state << 13; state ^= state >> 7; state ^= state << 17;  /* xorshift64 */
+            tmpl[i] = chars[state % (sizeof(chars) - 1)];
+        }
+        int fd = _open(tmpl, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY | _O_TEMPORARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
+        if (fd > -1 || errno != EEXIST) return fd;
+    }
+    return -1;
+}
 #ifndef mkostemp
-#define mkostemp(tmpl, flags) mkstemp(tmpl)
+#define mkostemp(tmpl, flags) win_mkostemp(tmpl)
 #endif
 
 /* No sigqueue on Windows — child-monitor.c falls back to kill(). Both kill and
