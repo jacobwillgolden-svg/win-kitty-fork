@@ -1592,7 +1592,7 @@ apply_window_chrome_state(GLFWwindow *w, WindowChromeState new_state, int width,
 
 #ifdef _WIN32
 // An opacity below 1 lets the desktop show through, and with background_blur
-// so does 1, through glass fogged over. A background image covers it, though: the image
+// so does 1, through the fog. A background image covers it, though: the image
 // is drawn opaque, apart from any see-through pixels it has itself. Checked
 // without background_image_for_os_window(), which loads the image the first
 // time it is asked.
@@ -1846,7 +1846,7 @@ create_os_window(PyObject UNUSED *self, PyObject *args, PyObject *kw) {
     if (OPT(hide_window_decorations) & 1) glfwWindowHint(GLFW_DECORATED, false);
 
 #ifdef _WIN32
-    // The glass is there at every opacity, 1 included (fogged over, see
+    // The acrylic is there at every opacity, 1 included (the fog in
     // glfw/win32_acrylic.c), and a window can only be built for it when it is
     // made. A window with no transparency gets none anyway.
     const bool set_blur = OPT(background_blur) > 0;
