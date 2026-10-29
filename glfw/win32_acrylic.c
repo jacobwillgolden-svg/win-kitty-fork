@@ -1,18 +1,18 @@
 //========================================================================
-// Windows 11 acrylic, as a Windows.UI.Composition effect graph.
+// Frosted glass for the window, as a Windows.UI.Composition effect graph.
 //
 // Why the window is built this way
 // --------------------------------
 // A DesktopWindowTarget always draws above the window's redirection surface,
-// so an acrylic sprite attached to an ordinary OpenGL window would cover the
+// so a glass sprite attached to an ordinary OpenGL window would cover the
 // terminal. The way out is the one Windows Terminal takes: give the window no
 // redirection surface at all (WS_EX_NOREDIRECTIONBITMAP) and put every pixel
 // inside the composition tree.
 //
 //   DesktopWindowTarget
 //     ContainerVisual
-//       SpriteVisual  colour brush             <- bottom, the clear glass
-//       SpriteVisual  acrylic effect brush     <- faded in by the fog, see sc_fogFrom
+//       SpriteVisual  glass effect brush       <- bottom, what is behind, frosted
+//       SpriteVisual  colour brush             <- the tint, see-through as the opacity says
 //       SpriteVisual  swapchain surface brush  <- top, the OpenGL output
 //
 // kitty's renderer is untouched and draws to framebuffer 0. Each present blits
@@ -20,21 +20,27 @@
 // WGL_NV_DX_interop2, and D3D copies the canvas into the swapchain's current
 // back buffer. GL never draws into the swapchain itself: see bindCanvas.
 //
-// The acrylic layer is the background. kitty must not paint the default
+// The glass and its tint are the background. kitty must not paint the default
 // background as well, or the tint lands twice and the window reads as solid.
 // platform_bg_alpha() in state.c drops kitty's own alpha to zero for that
 // reason.
 //
-// The effect graph is the 19H1 AcrylicBrush recipe from microsoft-ui-xaml,
-// reproduced through IGraphicsEffectD2D1Interop:
+// The glass is r/unixporn's, not Windows' acrylic. The frosted terminals there
+// sit on a compositor's blur, most often Hyprland's with its defaults, and lay
+// their own background colour over it as see-through as their opacity says.
+// Acrylic, the 19H1 AcrylicBrush recipe this file reproduced until 2026-10-29,
+// instead swaps the light of what is behind for one flat grey (its luminosity
+// blend) and forces the tint's hue over that (its colour blend), so on this PC
+// it read as solid at any opacity. Here what is behind keeps its own light and
+// colour, softened, through IGraphicsEffectD2D1Interop:
 //
 //   Composite(SourceOver)
-//     dest: Blend(23)                  tint, flipped per the WinUI enum bug
-//             bg: Blend(22)            luminosity, same flip
-//                   bg: host backdrop  pre-blurred by the shell
-//                   fg: Flood(luminosity colour)
-//             fg: Flood(tint colour)
-//     src:  Opacity(0.02) -> Border(Wrap) -> 256x256 noise
+//     dest: ColorMatrix                Hyprland's saturation, contrast, brightness
+//             host backdrop            pre-blurred by the shell
+//     src:  Opacity(0.0117) -> Border(Wrap) -> 256x256 noise
+//
+// The tint is not in the graph but a colour layer of its own above it, so a
+// new colour or opacity never rebuilds the graph.
 //
 // Requires WGL_NV_DX_interop2, which AMD and NVIDIA ship and Intel does not
 // reliably. _glfwWin32AcrylicCreate fails cleanly when it is missing and the
@@ -76,23 +82,15 @@
 #include "win32_acrylic.h"
 #include "win32_acrylic_noise.h"
 
-// AcrylicBrush.h. There is no blur radius: the host backdrop brush arrives
-// pre-blurred by the shell, and AcrylicBrush likewise skips its own Gaussian
-// on that path.
-static const float sc_noiseOpacity = 0.02f;
-
-// The fog. Windows only hands out the backdrop already blurred, at one
-// strength, so the depth of the fog is a fade between two layers: the clear
-// glass (the tint alone, over the desktop seen sharp, which is what
-// background_blur 0 shows) and the acrylic over it. At an opacity of
-// sc_fogFrom or less it is all clear glass, and the acrylic fades in from
-// there until at 1 it is all fog.
-static const float sc_fogFrom = 0.0f;
-// The acrylic's own tint opacity. It stays put while the opacity moves the
-// fade: following the opacity as well would make the full fog nearly solid.
-// Lighter keeps more of the colour behind, but over a white page the fog
-// turns pale grey and light text gets hard to read.
-static const float sc_fogTint = 0.45f;
+// Hyprland's blur defaults (decoration:blur, vibrancy as its wiki gives it),
+// the look most of r/unixporn's glass terminals ship with: the colours behind
+// a little richer, their light a little lower and softer, a faint grain. There
+// is no blur radius: the host backdrop brush arrives pre-blurred by the shell,
+// at one strength.
+static const float sc_vibrancy = 0.1696f;
+static const float sc_contrast = 0.8916f;
+static const float sc_brightness = 0.8172f;
+static const float sc_noiseOpacity = 0.0117f;
 
 // Set KITTY_ACRYLIC_DEBUG=1 to trace which step gives up. Every failure here
 // is silent by design, since the window still works without the material.
@@ -215,9 +213,8 @@ static const GUID kIID_GraphicsEffectD2D1Interop = { 0x2fc57384, 0xa068, 0x44d7,
 /* The D2D effect CLSIDs live in the SDK's dxguid.lib but not in mingw's
  * dxguid.a, so they are spelled out rather than linked. Values from
  * d2d1effects.h. */
-static const GUID kCLSID_D2D1Flood = { 0x61c23c20, 0xae69, 0x4d8e, { 0x94,0xcf,0x50,0x07,0x8d,0xf6,0x38,0xf2 } };
+static const GUID kCLSID_D2D1ColorMatrix = { 0x921f03d6, 0x641c, 0x47df, { 0x85,0x2d,0xb4,0xbb,0x61,0x53,0xae,0x11 } };
 static const GUID kCLSID_D2D1Composite = { 0x48fc9f51, 0xf6ac, 0x48f1, { 0x8b,0x58,0x3b,0x28,0xac,0x46,0xf7,0x6d } };
-static const GUID kCLSID_D2D1Blend = { 0x81c5b77b, 0x13f8, 0x4cdd, { 0xad,0x20,0xc8,0x90,0x54,0x7a,0xc6,0x5d } };
 static const GUID kCLSID_D2D1Border = { 0x2a2d49c0, 0x4acf, 0x43c7, { 0x8c,0x6a,0x7c,0x4a,0x27,0x87,0x4d,0x27 } };
 static const GUID kCLSID_D2D1Opacity = { 0x811d79a4, 0xde28, 0x4454, { 0x80,0x94,0xc6,0x46,0x85,0xf8,0xbd,0x4c } };
 
@@ -498,23 +495,32 @@ static HRESULT NodeAddPropSingleArray(EffectNode *n, float *values, UINT32 count
   return NodeAddPropertyFromInspectable(n, insp);
 }
 
+static HRESULT NodeAddPropBoolean(EffectNode *n, boolean value) {
+  IInspectable *insp = NULL;
+  CHECK(g_propertyValueStatics->lpVtbl->CreateBoolean(g_propertyValueStatics, value, &insp));
+  return NodeAddPropertyFromInspectable(n, insp);
+}
+
 static GraphicsEffectSource *Src(EffectNode *n) { return &n->source; }
 
-static const NamedProperty kFloodProps[] = {
-  { L"Color", D2D1_FLOOD_PROP_COLOR, GRAPHICS_EFFECT_PROPERTY_MAPPING_COLOR_TO_VECTOR4 }
+static const NamedProperty kColorMatrixProps[] = {
+  { L"ColorMatrix", D2D1_COLORMATRIX_PROP_COLOR_MATRIX, GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT },
+  { L"AlphaMode", D2D1_COLORMATRIX_PROP_ALPHA_MODE, GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT },
+  { L"ClampOutput", D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT, GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT }
 };
 
-static EffectNode *MakeColorSource(const WCHAR *name, UIColor color) {
-  EffectNode *n = NodeCreate(&kCLSID_D2D1Flood, name);
-  float v[4];
+// The matrix as D2D lays a 5x4 out: a row for each input (R, G, B, A, then a
+// constant 1), a column for each output (R, G, B, A). Clamped, since a colour
+// already saturated can be pushed past 1.
+static EffectNode *MakeColorMatrix(float matrix[20], GraphicsEffectSource *source) {
+  EffectNode *n = NodeCreate(&kCLSID_D2D1ColorMatrix, NULL);
   if (!n) return NULL;
-  v[0] = color.R / 255.0f;
-  v[1] = color.G / 255.0f;
-  v[2] = color.B / 255.0f;
-  v[3] = color.A / 255.0f;
-  NodeAddPropSingleArray(n, v, 4);
-  n->named = kFloodProps;
-  n->namedCount = ARRAYSIZE(kFloodProps);
+  NodeAddSource(n, source);
+  NodeAddPropSingleArray(n, matrix, 20);
+  NodeAddPropUInt32(n, D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED);
+  NodeAddPropBoolean(n, TRUE);
+  n->named = kColorMatrixProps;
+  n->namedCount = ARRAYSIZE(kColorMatrixProps);
   return n;
 }
 
@@ -530,21 +536,6 @@ static EffectNode *MakeComposite(D2D1_COMPOSITE_MODE mode, GraphicsEffectSource 
   NodeAddPropUInt32(n, (UINT32)mode);
   n->named = kCompositeProps;
   n->namedCount = ARRAYSIZE(kCompositeProps);
-  return n;
-}
-
-static const NamedProperty kBlendProps[] = {
-  { L"Mode", D2D1_BLEND_PROP_MODE, GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT }
-};
-
-static EffectNode *MakeBlend(UINT32 mode, GraphicsEffectSource *background, GraphicsEffectSource *foreground) {
-  EffectNode *n = NodeCreate(&kCLSID_D2D1Blend, NULL);
-  if (!n) return NULL;
-  NodeAddSource(n, background);
-  NodeAddSource(n, foreground);
-  NodeAddPropUInt32(n, mode);
-  n->named = kBlendProps;
-  n->namedCount = ARRAYSIZE(kBlendProps);
   return n;
 }
 
@@ -581,8 +572,6 @@ static EffectNode *MakeOpacity(const WCHAR *name, float opacity, GraphicsEffectS
 /* --- colour derivation, transcribed from AcrylicBrush.cpp ---------------- */
 typedef struct Hsv { double h, s, v; } Hsv;
 
-static double ClampD(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
-
 static Hsv RgbToHsv(double r, double g, double b) {
   Hsv hsv;
   const double mx = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
@@ -598,27 +587,6 @@ static Hsv RgbToHsv(double r, double g, double b) {
   }
   return hsv;
 }
-
-static void HsvToRgb(Hsv hsv, double *r, double *g, double *b) {
-  double hue = hsv.h, s, v, chroma, h1, x, m, rr, gg, bb;
-  while (hue >= 360.0) hue -= 360.0;
-  while (hue < 0.0) hue += 360.0;
-  s = ClampD(hsv.s, 0.0, 1.0);
-  v = ClampD(hsv.v, 0.0, 1.0);
-  chroma = v * s;
-  h1 = hue / 60.0;
-  x = chroma * (1 - fabs(fmod(h1, 2.0) - 1));
-  m = v - chroma;
-  if (h1 < 1)      { rr = chroma; gg = x;      bb = 0; }
-  else if (h1 < 2) { rr = x;      gg = chroma; bb = 0; }
-  else if (h1 < 3) { rr = 0;      gg = chroma; bb = x; }
-  else if (h1 < 4) { rr = 0;      gg = x;      bb = chroma; }
-  else if (h1 < 5) { rr = x;      gg = 0;      bb = chroma; }
-  else             { rr = chroma; gg = 0;      bb = x; }
-  *r = rr + m; *g = gg + m; *b = bb + m;
-}
-
-static BYTE ToByte(double unit) { return (BYTE)(floor(ClampD(unit, 0.0, 1.0) * 255.0 + 0.5)); }
 
 static double GetTintOpacityModifier(UIColor tintColor) {
   const double midPoint = 0.50;
@@ -657,29 +625,6 @@ static UIColor GetEffectiveTintColor(unsigned int rgb, float opacity) {
   c.B = (BYTE)(rgb & 0xFF);
   c.A = (BYTE)floor(c.A * opacity * GetTintOpacityModifier(c) + 0.5);
   return c;
-}
-static UIColor GetEffectiveLuminosityColor(unsigned int rgb, float opacity) {
-  const double minHsvV = 0.125, maxHsvV = 0.965;
-  const double minLuminosityOpacity = 0.15, maxLuminosityOpacity = 1.03;
-  UIColor tint, out;
-  Hsv hsv;
-  double r, g, b, mappedTintOpacity;
-
-  tint.A = 255;
-  tint.R = (BYTE)((rgb >> 16) & 0xFF);
-  tint.G = (BYTE)((rgb >> 8) & 0xFF);
-  tint.B = (BYTE)(rgb & 0xFF);
-  tint.A = (BYTE)floor(tint.A * opacity + 0.5);
-
-  hsv = RgbToHsv(tint.R / 255.0, tint.G / 255.0, tint.B / 255.0);
-  hsv.v = ClampD(hsv.v, minHsvV, maxHsvV);
-  HsvToRgb(hsv, &r, &g, &b);
-
-  mappedTintOpacity = (tint.A / 255.0) * (maxLuminosityOpacity - minLuminosityOpacity) + minLuminosityOpacity;
-
-  out.A = ToByte(mappedTintOpacity < 1.0 ? mappedTintOpacity : 1.0);
-  out.R = ToByte(r); out.G = ToByte(g); out.B = ToByte(b);
-  return out;
 }
 static HRESULT CreateNoiseBrush(Compositor *compositor, ID3D11Device *d3dDevice, CompositionSurfaceBrush **out) {
   ICompositorInterop *interop = NULL;
@@ -816,10 +761,10 @@ typedef struct _GLFWacrylicWin32 {
 
     Compositor *compositor;
     CompositionTarget *target;
-    CompositionEffectBrush *acrylicBrush;
-    SpriteVisual *acrylicVisual;
-    Visual *acrylicVisualBase;      // the same visual, whose opacity is the fog
-    CompositionColorBrush *clearBrush;  // the clear glass beneath it
+    CompositionEffectBrush *glassBrush;
+    SpriteVisual *glassVisual;
+    Visual *glassVisualBase;
+    CompositionColorBrush *tintBrush;  // the tint over the glass
     HSTRING backdropName;
     HSTRING noiseName;
     CompositionBrush *noiseBrushBase;
@@ -834,7 +779,7 @@ typedef struct _GLFWacrylicWin32 {
     int width, height;
     int pendingWidth, pendingHeight;  // 0 when there is nothing to apply
     unsigned int tintRgb;
-    float tintOpacity;  // the background opacity asked for, which sets the fog
+    float tintOpacity;  // the background opacity asked for, before any discount
     bool locked;      // interop texture currently locked for GL use
     bool bound;       // framebuffer bound and usable
 } _GLFWacrylicWin32;
@@ -848,26 +793,37 @@ bool _glfwWin32AcrylicActive(_GLFWwindow *window) {
     return a != NULL && a->bound;
 }
 
-// A sharp edge shows through even a thin share of the clear glass, so a
-// straight fade looks mostly clear until near its end. The square root brings
-// the fog on sooner: half way along is about 70% fog.
-static float fogOf(float opacity) {
-    if (opacity <= sc_fogFrom) return 0.f;
-    return opacity >= 1.f ? 1.f : sqrtf((opacity - sc_fogFrom) / (1.f - sc_fogFrom));
+// The tint over the glass, see-through as far as the opacity says. It is the
+// colour and discount kitty gives its own background with blur off
+// (platform_bg_alpha in kitty/state.c), so background_blur only frosts what is
+// behind and changes nothing else, as on Linux. At an opacity of 1 that is
+// about 85% over a dark background: the glass fogged over, never solid.
+static void applyTint(_GLFWacrylicWin32 *a) {
+    const UIColor tint = GetEffectiveTintColor(a->tintRgb, a->tintOpacity);
+    if (a->tintBrush) a->tintBrush->lpVtbl->put_Color(a->tintBrush, tint);
+    ADBG("opacity %.2f: tint %.2f over the glass", a->tintOpacity, tint.A / 255.0);
 }
 
-// Sets the fade for the opacity asked for. The clear glass is tinted the way
-// kitty tints its own background without blur (platform_bg_alpha in
-// kitty/state.c), so with no fog the window looks just as it would there.
-static void applyFog(_GLFWacrylicWin32 *a) {
-    if (a->clearBrush) a->clearBrush->lpVtbl->put_Color(a->clearBrush, GetEffectiveTintColor(a->tintRgb, a->tintOpacity));
-    if (a->acrylicVisualBase) a->acrylicVisualBase->lpVtbl->put_Opacity(a->acrylicVisualBase, fogOf(a->tintOpacity));
-    ADBG("opacity %.2f: fog %.2f", a->tintOpacity, fogOf(a->tintOpacity));
+// Hyprland's saturation, contrast and brightness in one matrix, laid out as
+// MakeColorMatrix says. The saturation turns about Rec. 709 luminance, so each
+// colour keeps its light; contrast pivots on mid grey, then brightness scales.
+static void glassMatrix(float m[20]) {
+    static const float luma[3] = { 0.2126f, 0.7152f, 0.0722f };
+    const float saturation = 1.f + sc_vibrancy;
+    const float gain = sc_brightness * sc_contrast;
+    const float lift = sc_brightness * 0.5f * (1.f - sc_contrast);
+    for (int i = 0; i < 20; i++) m[i] = 0.f;
+    for (int in = 0; in < 3; in++) {
+        for (int out = 0; out < 3; out++)
+            m[in * 4 + out] = gain * (luma[in] * (1.f - saturation) + (in == out ? saturation : 0.f));
+    }
+    m[3 * 4 + 3] = 1.f;
+    for (int out = 0; out < 3; out++) m[4 * 4 + out] = lift;
 }
 
-// Build the effect graph and hand it the two source brushes. Split out because
-// a tint change has to rebuild it: the colours are baked into the Flood nodes.
-static HRESULT buildAcrylicBrush(_GLFWacrylicWin32 *a) {
+// Build the effect graph and hand it the two source brushes. There is no
+// colour in it, so it is built once: the tint is a layer of its own.
+static HRESULT buildGlassBrush(_GLFWacrylicWin32 *a) {
     EffectSourceParameterFactory *parameterFactory = NULL;
     EffectSourceParameter *backdropParameterObject = NULL, *noiseParameterObject = NULL;
     GraphicsEffectSource *backdropParameter = NULL, *noiseParameter = NULL;
@@ -875,9 +831,8 @@ static HRESULT buildAcrylicBrush(_GLFWacrylicWin32 *a) {
     CompositionEffectBrush *brush = NULL;
     CompositionBrush *brushBase = NULL;
     HSTRING paramClassId = NULL;
-    EffectNode *tintColorEffect, *luminosityColorEffect, *luminosityBlend;
-    EffectNode *colorBlend, *noiseBorder, *noiseOpacity, *outerComposite;
-    UIColor tintColor, luminosityColor;
+    EffectNode *softened, *noiseBorder, *noiseOpacity, *outerComposite;
+    float matrix[20];
 
     CHECK(MakeString(L"Windows.UI.Composition.CompositionEffectSourceParameter", &paramClassId));
     CHECK(RoGetActivationFactory(paramClassId, &kIID_CompositionEffectSourceParameterFactory, (void **)&parameterFactory));
@@ -887,33 +842,22 @@ static HRESULT buildAcrylicBrush(_GLFWacrylicWin32 *a) {
     CHECK(backdropParameterObject->lpVtbl->QueryInterface(backdropParameterObject, &kIID_GraphicsEffectSource, (void **)&backdropParameter));
     CHECK(noiseParameterObject->lpVtbl->QueryInterface(noiseParameterObject, &kIID_GraphicsEffectSource, (void **)&noiseParameter));
 
-    tintColor = GetEffectiveTintColor(a->tintRgb, sc_fogTint);
-    luminosityColor = GetEffectiveLuminosityColor(a->tintRgb, sc_fogTint);
-
-    tintColorEffect = MakeColorSource(L"TintColor", tintColor);
-    luminosityColorEffect = MakeColorSource(L"LuminosityColor", luminosityColor);
-
-    // WinUI asks for Color (22) where it means luminosity and Luminosity (23)
-    // where it means colour, because the two enum names are swapped upstream.
-    // Both go straight through to D2D1_BLEND_PROP_MODE, so passing them
-    // verbatim is what reproduces Terminal. Correcting them turns the window
-    // greyscale.
-    luminosityBlend = MakeBlend(22, backdropParameter, Src(luminosityColorEffect));
-    colorBlend = MakeBlend(23, Src(luminosityBlend), Src(tintColorEffect));
+    glassMatrix(matrix);
+    softened = MakeColorMatrix(matrix, backdropParameter);
 
     noiseBorder = MakeBorder(D2D1_BORDER_EDGE_MODE_WRAP, D2D1_BORDER_EDGE_MODE_WRAP, noiseParameter);
     noiseOpacity = MakeOpacity(L"NoiseOpacity", sc_noiseOpacity, Src(noiseBorder));
-    outerComposite = MakeComposite(D2D1_COMPOSITE_MODE_SOURCE_OVER, Src(colorBlend), Src(noiseOpacity));
+    outerComposite = MakeComposite(D2D1_COMPOSITE_MODE_SOURCE_OVER, Src(softened), Src(noiseOpacity));
 
     CHECK(a->compositor->lpVtbl->CreateEffectFactory(a->compositor, &outerComposite->effect, &effectFactory));
     CHECK(effectFactory->lpVtbl->CreateBrush(effectFactory, &brush));
     CHECK(brush->lpVtbl->SetSourceParameter(brush, a->backdropName, a->backdropBrushBase));
     CHECK(brush->lpVtbl->SetSourceParameter(brush, a->noiseName, a->noiseBrushBase));
     CHECK(brush->lpVtbl->QueryInterface(brush, &kIID_CompositionBrush, (void **)&brushBase));
-    CHECK(a->acrylicVisual->lpVtbl->put_Brush(a->acrylicVisual, brushBase));
+    CHECK(a->glassVisual->lpVtbl->put_Brush(a->glassVisual, brushBase));
 
-    if (a->acrylicBrush) a->acrylicBrush->lpVtbl->Release(a->acrylicBrush);
-    a->acrylicBrush = brush;
+    if (a->glassBrush) a->glassBrush->lpVtbl->Release(a->glassBrush);
+    a->glassBrush = brush;
     return S_OK;
 }
 
@@ -1025,12 +969,12 @@ static HRESULT createCompositionTree(_GLFWacrylicWin32 *a, HWND hwnd) {
     CompositionBackdropBrush *backdropBrush = NULL;
     CompositionSurface *swapChainSurface = NULL;
     CompositionSurfaceBrush *swapChainBrush = NULL;
-    CompositionBrush *swapChainBrushBase = NULL, *clearBrushBase = NULL;
+    CompositionBrush *swapChainBrushBase = NULL, *tintBrushBase = NULL;
     ContainerVisual *root = NULL;
-    Visual *rootVisual = NULL, *clearVisualBase = NULL, *contentVisualBase = NULL;
-    Visual2 *rootVisual2 = NULL, *clearVisual2 = NULL, *acrylicVisual2 = NULL, *contentVisual2 = NULL;
+    Visual *rootVisual = NULL, *tintVisualBase = NULL, *contentVisualBase = NULL;
+    Visual2 *rootVisual2 = NULL, *tintVisual2 = NULL, *glassVisual2 = NULL, *contentVisual2 = NULL;
     VisualCollection *children = NULL;
-    SpriteVisual *clearVisual = NULL, *contentVisual = NULL;
+    SpriteVisual *tintVisual = NULL, *contentVisual = NULL;
     Vector2 fill;
 
     CHECK(MakeString(L"Windows.UI.Composition.Compositor", &classId));
@@ -1073,19 +1017,19 @@ static HRESULT createCompositionTree(_GLFWacrylicWin32 *a, HWND hwnd) {
     CHECK(root->lpVtbl->QueryInterface(root, &kIID_Visual2, (void **)&rootVisual2));
     CHECK(rootVisual2->lpVtbl->put_RelativeSizeAdjustment(rootVisual2, fill));
 
-    // The clear glass, under the acrylic: see sc_fogFrom.
-    CHECK(a->compositor->lpVtbl->CreateColorBrushWithColor(a->compositor, GetEffectiveTintColor(a->tintRgb, a->tintOpacity), &a->clearBrush));
-    CHECK(a->clearBrush->lpVtbl->QueryInterface(a->clearBrush, &kIID_CompositionBrush, (void **)&clearBrushBase));
-    CHECK(a->compositor->lpVtbl->CreateSpriteVisual(a->compositor, &clearVisual));
-    CHECK(clearVisual->lpVtbl->put_Brush(clearVisual, clearBrushBase));
-    CHECK(clearVisual->lpVtbl->QueryInterface(clearVisual, &kIID_Visual, (void **)&clearVisualBase));
-    CHECK(clearVisual->lpVtbl->QueryInterface(clearVisual, &kIID_Visual2, (void **)&clearVisual2));
-    CHECK(clearVisual2->lpVtbl->put_RelativeSizeAdjustment(clearVisual2, fill));
+    // The tint, over the glass: see applyTint.
+    CHECK(a->compositor->lpVtbl->CreateColorBrushWithColor(a->compositor, GetEffectiveTintColor(a->tintRgb, a->tintOpacity), &a->tintBrush));
+    CHECK(a->tintBrush->lpVtbl->QueryInterface(a->tintBrush, &kIID_CompositionBrush, (void **)&tintBrushBase));
+    CHECK(a->compositor->lpVtbl->CreateSpriteVisual(a->compositor, &tintVisual));
+    CHECK(tintVisual->lpVtbl->put_Brush(tintVisual, tintBrushBase));
+    CHECK(tintVisual->lpVtbl->QueryInterface(tintVisual, &kIID_Visual, (void **)&tintVisualBase));
+    CHECK(tintVisual->lpVtbl->QueryInterface(tintVisual, &kIID_Visual2, (void **)&tintVisual2));
+    CHECK(tintVisual2->lpVtbl->put_RelativeSizeAdjustment(tintVisual2, fill));
 
-    CHECK(a->compositor->lpVtbl->CreateSpriteVisual(a->compositor, &a->acrylicVisual));
-    CHECK(a->acrylicVisual->lpVtbl->QueryInterface(a->acrylicVisual, &kIID_Visual, (void **)&a->acrylicVisualBase));
-    CHECK(a->acrylicVisual->lpVtbl->QueryInterface(a->acrylicVisual, &kIID_Visual2, (void **)&acrylicVisual2));
-    CHECK(acrylicVisual2->lpVtbl->put_RelativeSizeAdjustment(acrylicVisual2, fill));
+    CHECK(a->compositor->lpVtbl->CreateSpriteVisual(a->compositor, &a->glassVisual));
+    CHECK(a->glassVisual->lpVtbl->QueryInterface(a->glassVisual, &kIID_Visual, (void **)&a->glassVisualBase));
+    CHECK(a->glassVisual->lpVtbl->QueryInterface(a->glassVisual, &kIID_Visual2, (void **)&glassVisual2));
+    CHECK(glassVisual2->lpVtbl->put_RelativeSizeAdjustment(glassVisual2, fill));
 
     // Tracks the window, so it is always exactly the window size with no commit
     // lag of its own. The stretch-none brush above is what keeps the swapchain
@@ -1096,12 +1040,12 @@ static HRESULT createCompositionTree(_GLFWacrylicWin32 *a, HWND hwnd) {
     CHECK(contentVisual->lpVtbl->QueryInterface(contentVisual, &kIID_Visual2, (void **)&contentVisual2));
     CHECK(contentVisual2->lpVtbl->put_RelativeSizeAdjustment(contentVisual2, fill));
 
-    CHECK(buildAcrylicBrush(a));
-    applyFog(a);
+    CHECK(buildGlassBrush(a));
+    applyTint(a);
 
     CHECK(root->lpVtbl->get_Children(root, &children));
-    CHECK(children->lpVtbl->InsertAtBottom(children, a->acrylicVisualBase));
-    CHECK(children->lpVtbl->InsertAtBottom(children, clearVisualBase));
+    CHECK(children->lpVtbl->InsertAtBottom(children, tintVisualBase));
+    CHECK(children->lpVtbl->InsertAtBottom(children, a->glassVisualBase));
     CHECK(children->lpVtbl->InsertAtTop(children, contentVisualBase));
     CHECK(a->target->lpVtbl->put_Root(a->target, rootVisual));
     return S_OK;
@@ -1217,10 +1161,10 @@ void _glfwWin32AcrylicDestroy(_GLFWwindow *window) {
 
     unbindCanvas(a);
     if (a->interopDevice && a->gl.CloseDevice) a->gl.CloseDevice(a->interopDevice);
-    if (a->acrylicBrush) a->acrylicBrush->lpVtbl->Release(a->acrylicBrush);
-    if (a->acrylicVisualBase) a->acrylicVisualBase->lpVtbl->Release(a->acrylicVisualBase);
-    if (a->acrylicVisual) a->acrylicVisual->lpVtbl->Release(a->acrylicVisual);
-    if (a->clearBrush) a->clearBrush->lpVtbl->Release(a->clearBrush);
+    if (a->glassBrush) a->glassBrush->lpVtbl->Release(a->glassBrush);
+    if (a->glassVisualBase) a->glassVisualBase->lpVtbl->Release(a->glassVisualBase);
+    if (a->glassVisual) a->glassVisual->lpVtbl->Release(a->glassVisual);
+    if (a->tintBrush) a->tintBrush->lpVtbl->Release(a->tintBrush);
     if (a->noiseBrushBase) a->noiseBrushBase->lpVtbl->Release(a->noiseBrushBase);
     if (a->backdropBrushBase) a->backdropBrushBase->lpVtbl->Release(a->backdropBrushBase);
     if (a->target) a->target->lpVtbl->Release(a->target);
@@ -1239,12 +1183,9 @@ void _glfwWin32AcrylicSetTint(_GLFWwindow *window, unsigned int rgb, float opaci
     _GLFWacrylicWin32 *a = acrylic_of(window);
     if (!a) return;
     if (a->tintRgb == rgb && a->tintOpacity == opacity) return;
-    const bool recolour = a->tintRgb != rgb;
     a->tintRgb = rgb;
     a->tintOpacity = opacity;
-    // Only a new colour rebuilds the effect graph. The opacity moves the fade.
-    if (recolour && a->acrylicVisual) buildAcrylicBrush(a);
-    applyFog(a);
+    applyTint(a);
 }
 
 // Everything that needs a current GL context lives here, not in Create.

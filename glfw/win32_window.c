@@ -830,12 +830,12 @@ static void updateLayeredAlpha(_GLFWwindow* window) {
     NotifyWinEvent(EVENT_OBJECT_STATECHANGE, hwnd, OBJID_WINDOW, CHILDID_SELF);
 }
 
-// Transparency + real frosted acrylic on the window itself (no second window,
+// Transparency + real frosted glass on the window itself (no second window,
 // so no drag ghost).
 //
 // The material is built by win32_acrylic.c as a Windows.UI.Composition effect
-// graph, the same recipe WinUI's AcrylicBrush uses and therefore the same one
-// Windows Terminal shows. It replaces the DWM system backdrop this port used
+// graph: frosted glass the way Hyprland blurs on Linux, which took the place of
+// WinUI's AcrylicBrush recipe on 2026-10-29. It replaces the DWM system backdrop this port used
 // before (DWMWA_SYSTEMBACKDROP_TYPE with DWMSBT_TRANSIENTWINDOW), which DWM
 // renders with maths of its own that cannot be matched to Terminal, and which
 // needed two workarounds this path does not: a forced-active WM_NCACTIVATE to

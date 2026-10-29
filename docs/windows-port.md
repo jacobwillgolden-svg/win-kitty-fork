@@ -189,7 +189,7 @@ Things here that exist only because the platform needed them. The internals doc 
 - The Cygwin pty bridge: MSYS2 and Cygwin shells run on a genuine Cygwin pty, which is what removes the cursor bouncing and flicker conhost causes. `KITTY_NO_CYGWIN_PTY=1` turns it off.
 - terminfo installed into the MSYS2 tree, so native Windows programs run from those shells get keyboard input and the right size.
 - A title bar drawn by kitty, with caption buttons, matching the terminal background.
-- Windows 11 acrylic built as a Windows.UI.Composition effect graph, the same recipe WinUI's AcrylicBrush uses, so it matches Windows Terminal and keeps the material and the transparency when the window loses focus.
+- Frosted glass built as a Windows.UI.Composition effect graph, the way Hyprland blurs on Linux: always frosted with `background_blur`, the opacity setting only the tint over it, and kept when the window loses focus.
 - `background_opacity` scaled by the factor WinUI applies, so the same number means the same thing here as in Windows Terminal.
 - Desktop notifications as real Windows toasts.
 - An "Open in kitty" entry in both the modern and the classic Explorer menus.

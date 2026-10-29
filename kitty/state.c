@@ -289,7 +289,7 @@ increment_bg_image_idx(size_t idx, int delta) {
 }
 
 #ifdef _WIN32
-// With background_blur on, the acrylic material in glfw/win32_acrylic.c is the
+// With background_blur on, the glass material in glfw/win32_acrylic.c is the
 // background: it carries the tint, the opacity, the blur and the noise, and it
 // sits underneath the terminal in the composition tree. kitty must not paint
 // the default background as well, or the tint lands twice and the window reads
@@ -297,7 +297,7 @@ increment_bg_image_idx(size_t idx, int delta) {
 // transparent so the material shows through. Cells with any other background
 // colour are unaffected, because the shader only applies this alpha to cells
 // matching a configured background colour. That holds at an opacity of 1 as
-// well, where the material is all fog rather than solid.
+// well, where the glass is fogged over rather than solid.
 //
 // Without blur there is no material and kitty paints its own background, but
 // then Windows Terminal is still the comparison: it renders through WinUI's
