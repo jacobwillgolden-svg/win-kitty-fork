@@ -1,0 +1,8 @@
+# kitty-pilot (2026-12-15): a second remote-control password, for the Claude in the parent shell to drive Grok Build
+# and Codex in windows of their own: open them, type a prompt and press Enter, read their screens. Make the password
+# yourself (README.md here) and put the same one in pilot-rc.pw, which ~/.claude/skills/kitty-pilot/pilot.py hands to kitten @ --password-file.
+#
+# Every request with it goes through pilot-rc-check.py, which lets through only the pilot's own windows (those kitty
+# started with "powershell -NoLogo -NoExit -Command grok" or "... codex.cmd"): your shells and Claude's stay out of reach.
+# To turn it off, delete this file's include line in kitty.conf (and this file, pilot-rc.pw and pilot-rc-check.py).
+remote_control_password "REPLACE_WITH_THE_PASSWORD_IN_pilot-rc.pw" pilot-rc-check.py

@@ -1,0 +1,4 @@
+# The pilot's password stays on the PC: never the real settings file, nor the password file.
+*.pw
+kitty/pilot-rc.conf
+__pycache__/
