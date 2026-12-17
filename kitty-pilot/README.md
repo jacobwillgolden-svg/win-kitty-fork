@@ -2,7 +2,8 @@
 
 Claude Code in kitty's parent shell drives Grok Build and Codex CLI in kitty windows of their own, side by side. It
 opens them, types a prompt and presses Enter, waits for them to finish, reads their screens, and answers Codex's
-approval prompts. Built 2026-12-15 for this kitty on Windows.
+approval prompts. Built 2026-12-15 for this kitty on Windows. Since 2026-12-17 a watch holds each Codex job to a cap
+on Codex's 5-hour limit and stops it there (`docs/ai-agents.md` has why, the rules and the signals).
 
 ## The parts
 
@@ -11,6 +12,7 @@ approval prompts. Built 2026-12-15 for this kitty on Windows.
 | `claude-skill/SKILL.md`, `claude-skill/pilot.py` | `~/.claude/skills/kitty-pilot/`: the skill Claude Code loads, and the script it runs |
 | `kitty/pilot-rc-check.py` | `~/.config/kitty/pilot-rc-check.py`: what the pilot's password may reach |
 | `kitty/pilot-rc.conf.example` | `~/.config/kitty/pilot-rc.conf`, with a password of its own |
+| `tests/test_pilot.py` | nothing: run it here, `python tests/test_pilot.py` (kitty and Codex faked) |
 
 The password is never in this repo: the real `pilot-rc.conf` and `pilot-rc.pw` stay on the PC, and `.gitignore` here
 refuses both.
@@ -44,6 +46,23 @@ request types nothing.
 ## Using it
 
 `claude-skill/SKILL.md` is the manual, and Claude loads it when asked to have Grok or Codex do something.
+
+## The watch
+
+A Codex job is watched from its first prompt. `pilot.py send` starts the window's watch, a process of its own, when
+none runs (`--cap`, `--stop-at`, `--expect` and `--forbid` on that send set it, with a cap of 10 points if none is
+given), and `pilot.py watch` starts one by hand. It follows the window's session log in `~/.codex/sessions`, says what
+the parent would act on (the cost every 2 points, half the cap, Codex's wait tool 4 times in a row, nothing new in the
+log for 7 minutes, Codex telling its user something mid-turn, the files the job makes, each turn's end with its cost),
+and presses escape at the cap, at 7 waits in a row, or when a call holds a word the job may not use (`--forbid`). It
+ends when its window closes, after 3 hours with nothing to watch, or once kitty has gone 5 minutes without answering.
+A window's job is its whole life: a watch started again on it keeps its points and settings. `send` (and Enter in a
+Codex window) holds a prompt back only after a stop at the cap, until `watch --over-cap`; while a stop is still ending
+a turn; or when the watch can't start, saying why. `wait` returns `warned` the moment the watch warns, and otherwise
+how the turn ended, from the log: `done`, `interrupted`, `capped`, `stopped` or `error`.
+
+What the pilot knows of each window (its folder, its log, its watch) is kept in `%LOCALAPPDATA%\kitty-pilot`, never
+in this repo. Grok Build has no watch yet.
 
 Tried 2026-12-15 in a test kitty:
 
