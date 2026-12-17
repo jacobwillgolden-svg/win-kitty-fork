@@ -14,6 +14,18 @@
   <br><br>
 </p>
 
+## What this fork adds
+
+![Claude Code driving Codex and Grok Build in kitty windows of their own, on Windows 11, with the window's frosted-glass blur over the desktop](docs/screenshots/win-kitty-agents.png)
+
+*Claude Code (left) pilots Codex CLI and Grok Build in windows of their own; the panels round them are my own dashboard widgets, drawn in the same see-through kitty.*
+
+- **Multi-agent coding.** [`kitty-pilot/`](kitty-pilot/README.md): a Claude Code skill opens Codex CLI and Grok Build in kitty windows, sends them prompts, reads their screens and answers their approvals over kitty's remote control. It uses a password of its own, and a checker kitty runs on every request lets it reach only the windows it opened.
+- **A cost guardrail for driven agents.** A watcher reads each agent's session log, not its screen, and stops a job at a cap on its usage limit. Why the screen is not enough, and the rules for the agent that drives: [`docs/ai-agents.md`](docs/ai-agents.md).
+- **Windows polish, in C.** Frosted-glass blur through Windows.UI.Composition, the title in a native title bar, videos that keep playing behind a see-through window, and a fix for a disk cache that never deleted its files (65 GB on one PC).
+
+Everything below is the upstream win-kitty README.
+
 ## Overview
 
 kitty is a fast, GPU based terminal. This fork runs it natively on Windows, with no WSL, no X server, and no Cygwin layer under the terminal itself.
